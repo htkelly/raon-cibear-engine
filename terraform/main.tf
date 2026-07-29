@@ -62,7 +62,7 @@ locals {
     name => m.subnet == "public" ? aws_subnet.public.id : aws_subnet.private.id
   }
 
-  # Public subnet machines are reachable from the deployer's allowed CIDRs;
+  # Public subnet machines are reachable from the student's allowed CIDRs;
   # private subnet machines are reachable only from within the VPC.
   machine_ingress_cidrs = {
     for name, m in local.enabled_machines :

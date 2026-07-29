@@ -20,7 +20,7 @@ variable "lab" {
 
     # CIDRs allowed to reach the gateway (WireGuard port 51820/udp,
     # Guacamole port 8080/tcp, SSH port 22/tcp). cli.py defaults this to
-    # the deployer's current public IP so the gateway is not open to the world.
+    # the student's current public IP so the gateway is not open to the world.
     gateway_allowed_cidrs = list(string)
 
     # WireGuard keypairs generated fresh on each deploy by cli.py.

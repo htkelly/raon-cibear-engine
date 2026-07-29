@@ -101,9 +101,9 @@ def generate_lab_password():
 
 
 def get_current_ip():
-    """Return the deployer's current public IP as a /32 CIDR string.
+    """Return the student's current public IP as a /32 CIDR string.
 
-    Used to restrict gateway access to the deployer's IP only, so the VPN and
+    Used to restrict gateway access to the student's IP only, so the VPN and
     Guacamole ports are not exposed to the whole internet. Raises on failure
     rather than falling back to a default CIDR — a failed deploy the caller
     can retry is a far better outcome than silently guessing a gateway-access
