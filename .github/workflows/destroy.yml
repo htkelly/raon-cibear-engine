@@ -1,0 +1,61 @@
+name: Destroy Lab
+
+# Reusable workflow, called by a thin destroy.yml in each lab repo. Symmetric
+# with deploy.yml — same two-checkout-plus-stage approach, same reasoning.
+on:
+  workflow_call:
+    inputs:
+      lab:
+        description: "Lab name (must match <lab>.yaml in the calling repo's labs/ directory)"
+        required: true
+        type: string
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+      AWS_SESSION_TOKEN:
+        required: true
+
+jobs:
+  destroy:
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_DEFAULT_REGION: us-east-1
+      # See deploy.yml — env var indirection avoids interpolating untrusted
+      # workflow_dispatch input directly into the run: step.
+      LAB_NAME: ${{ inputs.lab }}
+    steps:
+      - name: Check out the calling lab repo
+        uses: actions/checkout@v4
+        with:
+          path: lab-repo
+
+      - name: Check out raon-cibear-engine
+        uses: actions/checkout@v4
+        with:
+          repository: htkelly/raon-cibear-engine
+          path: engine
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install -r engine/requirements.txt
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Stage the lab definition
+        run: |
+          mkdir -p engine/labs
+          cp "lab-repo/labs/${LAB_NAME}.yaml" "engine/labs/${LAB_NAME}.yaml"
+
+      - name: Destroy lab
+        working-directory: engine
+        run: python cli.py destroy --lab "$LAB_NAME"

@@ -1,0 +1,64 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Installs SANS's SIFT Workstation toolkit (DFIR: disk/memory forensics,
+# timeline analysis, malware triage) via Cast, the SANS-maintained installer
+# that replaced the now-deprecated sift-cli tool. Runs on plain Ubuntu 22.04
+# — no separate base OS or ISO needed, unlike the ParrotOS approach.
+#
+# Verified directly against ekristen/cast (Cast's own repo) and teamdfir/sift
+# on 2026-07-28: the once-canonical sift-cli install path is deprecated and
+# its docs no longer reflect the current tool.
+#
+# Two things not yet verified by an actual build, flagged rather than
+# silently assumed:
+#   - Whether "cast install sift" prompts for anything interactively. Cast's
+#     own docs don't say either way. If this build hangs rather than fails,
+#     that's the first thing to check — Packer's ansible provisioner does
+#     not allocate a pty.
+#   - Disk footprint. SANS publishes 60GB+ recommended for the full SIFT
+#     Workstation VM, but that figure includes headroom for case evidence
+#     storage this image doesn't need baked in. root_volume_size_gb in the
+#     manifest is a conservative guess, not a measured figure.
+
+---
+- name: Get Cast's latest release .deb download URL
+  ansible.builtin.shell: |
+    curl -s https://api.github.com/repos/ekristen/cast/releases/latest \
+      | python3 -c "
+    import json, sys
+    d = json.load(sys.stdin)
+    url = next(a['browser_download_url'] for a in d['assets'] if a['name'].endswith('-linux-amd64.deb'))
+    print(url)
+    "
+  register: cast_deb_url
+  changed_when: false
+
+- name: Download Cast
+  ansible.builtin.get_url:
+    url: "{{ cast_deb_url.stdout }}"
+    dest: /tmp/cast.deb
+    timeout: 120
+
+# Installing the .deb through the apt module (rather than unarchiving the
+# tar.gz release, as the pentest-tools role does for single-binary tools)
+# lets apt resolve Cast's own runtime dependencies instead of assuming a
+# flat, dependency-free binary.
+- name: Install Cast
+  ansible.builtin.apt:
+    deb: /tmp/cast.deb
+
+# "sift" is Cast's documented shorthand for the teamdfir/sift-saltstack
+# formula — confirmed equivalent directly against Cast's own README, not
+# assumed from the shorter name alone.
+- name: Install SIFT via Cast
+  ansible.builtin.command:
+    cmd: cast install sift
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  changed_when: true
+
+- name: Remove downloaded Cast package
+  ansible.builtin.file:
+    path: /tmp/cast.deb
+    state: absent

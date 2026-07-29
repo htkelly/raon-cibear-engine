@@ -1,0 +1,20 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Image manifest: the DVWA target machine.
+#
+# Build with:  python cli.py build --image lab-web
+#
+# Note that lamp is listed before dvwa — roles are applied in order, and the
+# dvwa role assumes Apache, MariaDB and PHP are already present.
+
+description: >
+  Web target: Ubuntu 22.04 running DVWA on a LAMP stack, with the database
+  already initialised and the security level set to low.
+
+base_os: ubuntu-22.04
+
+roles:
+  - base
+  - lamp
+  - dvwa

@@ -1,0 +1,51 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Image manifest: a DFIR-focused counterpart to the offensive attacker
+# images, built around SANS's SIFT Workstation toolkit rather than an
+# exploitation toolset. No existing lab references this image yet.
+#
+# Ubuntu rather than Debian: SIFT targets Ubuntu 22.04/20.04 specifically, so
+# this reuses the same base OS (and the same xfce-desktop role) as
+# images/lab-attacker.yaml — no new catalog entry needed, unlike
+# lab-attacker-parrot.yaml.
+#
+# Sizing note for whoever wires this into a lab: SIFT's own published
+# minimum is 4GB RAM for actual use (not just install) — every lab machine
+# in this project defaults to t3.micro (1GiB). That's a lab-YAML
+# instance_type decision, not something this manifest can fix.
+#
+# Build with:  python cli.py build --image lab-investigator
+
+description: >
+  Investigator desktop: Ubuntu 22.04 with an XFCE desktop delivered over VNC
+  and SANS's SIFT Workstation toolkit for digital forensics and incident
+  response, installed via Cast.
+
+base_os: ubuntu-22.04
+
+# t3.micro (the project-wide default) has 1GiB RAM. The first build attempt
+# lost its SSH connection mid-install during "cast install sift" — heavy,
+# sustained network/CPU activity right up to the last CloudWatch datapoint,
+# no host sleep, no AWS-side status-check failure, so the working hypothesis
+# is OOM killing sshd during a large package install rather than a hang.
+# Unconfirmed (the build instance was already terminated by the time this was
+# investigated), but cheap to rule out: t3.medium's 4GiB matches SIFT's own
+# published real-use RAM minimum. This only affects the build instance, not
+# instance_type for deployed lab machines (that's set per-machine in the lab
+# YAML, separately).
+instance_type: t3.medium
+
+# Bumped from an initial 20GB guess after the lab-attacker-parrot build
+# landed at ~2GB free on its own "conservative" 30GB estimate — still not a
+# measured figure for SIFT specifically (see packer/ansible/roles/
+# sift-tools/tasks/main.yml), but 40GB buys real headroom rather than
+# repeating that same razor-thin margin. This size is also what every
+# deployed lab machine built from this image inherits, not just the build
+# itself, so it's worth getting comfortably right rather than minimal.
+root_volume_size_gb: 40
+
+roles:
+  - base
+  - xfce-desktop
+  - sift-tools

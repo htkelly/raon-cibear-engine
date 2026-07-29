@@ -1,0 +1,50 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Baseline preparation applied to every Debian-family lab image.
+# List this role first in an image manifest; the roles that follow assume
+# the apt cache is current and, on Ubuntu, that the universe repository is
+# available.
+
+---
+# The universe repository is an Ubuntu concept — Debian has no equivalent and
+# add-apt-repository may not even be installed on a minimal Debian image.
+# Guarded rather than assumed now that Debian is a second base OS in the
+# catalog (debian-12) alongside Ubuntu.
+- name: Enable universe repository
+  ansible.builtin.command: add-apt-repository -y universe
+  when: ansible_distribution == "Ubuntu"
+  changed_when: true
+
+# needrestart ships by default on both Debian (since bookworm) and Ubuntu
+# 22.04, and its post-apt hook prompts interactively about which services to
+# restart. DEBIAN_FRONTEND=noninteractive does NOT reliably suppress this —
+# confirmed by a real build hang: `apt-get install parrot-tools-full` sat for
+# ~3 hours with no output and no error, because Packer's ansible provisioner
+# allocates no pty for the prompt to appear on or fail against. Writing this
+# override before any apt install (including the dist-upgrade immediately
+# below, which can itself trigger it) covers every role that follows,
+# whether needrestart is already present on the base image or only arrives
+# later as some other package's dependency — the config is read fresh each
+# time needrestart's hook runs, not just at install time. The conf.d
+# directory is created explicitly first: ansible.builtin.copy does not
+# create missing parent directories (verified directly — it fails with
+# "Destination directory ... does not exist" rather than making one).
+- name: Ensure the needrestart config directory exists
+  ansible.builtin.file:
+    path: /etc/needrestart/conf.d
+    state: directory
+    mode: '0755'
+
+- name: Ensure needrestart never prompts during unattended builds
+  ansible.builtin.copy:
+    dest: /etc/needrestart/conf.d/no-prompt.conf
+    content: |
+      $nrconf{restart} = 'a';
+    mode: '0644'
+
+- name: Update apt cache and upgrade packages
+  ansible.builtin.apt:
+    update_cache: yes
+    upgrade: dist
+    cache_valid_time: 0

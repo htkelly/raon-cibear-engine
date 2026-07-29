@@ -1,0 +1,39 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Image manifest: an alternative attacker desktop using ParrotOS's real
+# security toolset instead of the hand-picked list in images/lab-attacker.yaml.
+# Built alongside that image, not replacing it — no existing lab references
+# this one yet. Wire it into a lab by setting `image: lab-attacker-parrot`
+# on that machine.
+#
+# Debian rather than Ubuntu because Parrot itself is Debian-based, and their
+# official APT repository is built against Debian, not Ubuntu.
+#
+# XFCE rather than Parrot's own MATE desktop: XFCE has materially lower RAM
+# and CPU overhead, which matters more on the t3.micro instances every lab
+# machine here runs on than matching Parrot's default desktop exactly. The
+# security tools are identical either way — MATE vs XFCE is cosmetic, not
+# capability.
+#
+# Build with:  python cli.py build --image lab-attacker-parrot
+
+description: >
+  Attacker desktop: Debian 12 with an XFCE desktop delivered over VNC and
+  ParrotOS's own security toolset (parrot-tools-full), installed from
+  Parrot's official APT repository.
+
+base_os: debian-12
+
+# parrot-tools-full is a large metapackage — Parrot's own installation
+# guidance suggests 40GB+ for a full Security-edition install, though that
+# figure covers a whole OS, not just the tools layered onto an existing
+# Debian base. 30GB is a deliberately conservative estimate, not a measured
+# figure: if this build fails with a disk-space error, raise this number
+# rather than assume something else is wrong.
+root_volume_size_gb: 30
+
+roles:
+  - base
+  - xfce-desktop
+  - parrot-tools

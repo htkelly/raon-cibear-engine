@@ -1,0 +1,134 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Browser-reachable desktop: XFCE delivered over TigerVNC, which Guacamole
+# then presents as a desktop in the student's browser.
+#
+# This role is deliberately free of any security tooling — it is the access
+# layer, not the exercise content, so any image that needs a GUI (a DFIR
+# workstation, a configuration exercise) can reuse it unchanged.
+#
+# XFCE is used because it is lightweight and works well over VNC without
+# compositing; TigerVNC because it has good Guacamole compatibility.
+
+---
+- name: Set home_dir for the login user
+  ansible.builtin.set_fact:
+    home_dir: "/home/{{ ansible_user }}"
+
+- name: Install XFCE desktop and TigerVNC
+  ansible.builtin.apt:
+    name:
+      - xfce4
+      - xfce4-goodies
+      - tigervnc-standalone-server
+    state: present
+
+# The login user varies by base OS (ubuntu on Ubuntu images, admin on
+# Debian) — ansible_user is Ansible's own magic variable for the connecting
+# user, populated by Packer's ansible provisioner from the communicator's
+# ssh_username, so this role works unchanged across base_os catalog entries
+# rather than assuming "ubuntu".
+#
+# home_dir is built explicitly as /home/{{ ansible_user }} rather than using
+# ansible_user_dir. ansible_user_dir looks like the right magic variable for
+# this but is actually wrong here: it's a gathered *fact*, not a connection
+# var, and .build-playbook.yml sets `become: true` at the play level — which
+# makes fact-gathering itself run as root, so ansible_user_dir resolves to
+# /root regardless of the connecting user. Confirmed live: a deployed
+# lab-attacker-parrot instance had WorkingDirectory=/root baked into its
+# vncserver@.service unit, which made the service fail at boot
+# ("CHDIR ... Permission denied", admin has no access to /root) and silently
+# never start VNC — surfacing as Guacamole simply refusing to connect, not a
+# build-time error. /home/{{ ansible_user }} holds for every current
+# base_os catalog entry (none use a non-/home home directory).
+#
+# TigerVNC looks for the xstartup script in the user's ~/.vnc directory.
+- name: Create .vnc directory for the login user
+  ansible.builtin.file:
+    path: "{{ home_dir }}/.vnc"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0700'
+
+- name: Install VNC xstartup (launches XFCE)
+  ansible.builtin.copy:
+    dest: "{{ home_dir }}/.vnc/xstartup"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+    content: |
+      #!/bin/bash
+      unset SESSION_MANAGER
+      unset DBUS_SESSION_BUS_ADDRESS
+      xrdb $HOME/.Xresources 2>/dev/null
+      exec startxfce4
+  # Note: "exec startxfce4" is critical — backgrounding with "&" causes the
+  # script to exit immediately, which TigerVNC treats as a session failure
+  # and terminates the VNC server. SESSION_MANAGER and DBUS are unset to
+  # prevent XFCE from trying to connect to a session bus that doesn't exist
+  # in the VNC environment, which causes startup warnings and instability.
+
+# The screensaver config is written at AMI build time so the lock screen
+# never appears during a VNC session. Without this, idle sessions show a
+# password prompt in Guacamole that students cannot dismiss.
+- name: Create xfce4 xfconf directory for screensaver config
+  ansible.builtin.file:
+    path: "{{ home_dir }}/.config/xfce4/xfconf/xfce-perchannel-xml"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+
+- name: Disable XFCE screensaver and screen lock
+  ansible.builtin.copy:
+    dest: "{{ home_dir }}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-screensaver.xml"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+    content: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <channel name="xfce4-screensaver" version="1.0">
+        <property name="saver" type="empty">
+          <property name="enabled" type="bool" value="false"/>
+        </property>
+        <property name="lock" type="empty">
+          <property name="enabled" type="bool" value="false"/>
+        </property>
+      </channel>
+
+# The service file is installed during the AMI build. At boot, user_data
+# runs "systemctl enable --now vncserver@1.service" to start display :1.
+- name: Install vncserver systemd service
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/vncserver@.service
+    content: |
+      [Unit]
+      Description=TigerVNC server at display %i
+      After=syslog.target network-online.target
+
+      [Service]
+      Type=forking
+      User={{ ansible_user }}
+      WorkingDirectory={{ home_dir }}
+      ExecStartPre=-/usr/bin/vncserver -kill :%i
+      ExecStart=/usr/bin/vncserver :%i -depth 24 -geometry 1280x800 -localhost no
+      ExecStop=/usr/bin/vncserver -kill :%i
+      Restart=on-failure
+      RestartSec=2
+
+      [Install]
+      WantedBy=multi-user.target
+  # Type=forking is correct for vncserver — the process daemonises after
+  # starting. ExecStartPre uses the "-" prefix to ignore errors (e.g. if
+  # no previous session exists to kill). "-localhost no" allows Guacamole
+  # to connect from outside the loopback interface. Restart=on-failure means
+  # a crashed VNC/XFCE session (e.g. a future OOM) recovers on its own
+  # instead of leaving Guacamole permanently unable to connect until someone
+  # notices and restarts it manually — the gap that turned this build's
+  # WorkingDirectory bug into a silent, un-recovering failure at first boot.
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: yes

@@ -1,0 +1,112 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# DVWA (Damn Vulnerable Web Application) — an intentionally vulnerable PHP
+# application used for security training. Requires the lamp role to have run
+# first; list them in that order in the image manifest.
+#
+# DVWA is pre-configured so students can start attacking immediately:
+#   - Database initialised and populated with sample data
+#   - Default security level set to "low" (fewest mitigations, widest attack surface)
+#   - allow_url_include enabled for Remote File Inclusion (RFI) exercises
+#   - Root URL redirects to /dvwa/ for convenience
+
+---
+# DVWA's config connects as 'dvwa'@'127.0.0.1' (TCP, not socket) so the
+# MySQL user must be created with the 127.0.0.1 host specifier.
+- name: Create DVWA database and user
+  ansible.builtin.shell: |
+    mysql -u root <<'SQL'
+    CREATE DATABASE IF NOT EXISTS dvwa DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE USER IF NOT EXISTS 'dvwa'@'127.0.0.1' IDENTIFIED BY 'p@ssw0rd';
+    GRANT ALL PRIVILEGES ON dvwa.* TO 'dvwa'@'127.0.0.1';
+    FLUSH PRIVILEGES;
+    SQL
+  changed_when: true
+
+- name: Clone DVWA
+  ansible.builtin.git:
+    repo: https://github.com/digininja/DVWA.git
+    dest: /var/www/html/dvwa
+    version: master
+
+# DVWA ships a dist config that must be copied and customised.
+- name: Copy DVWA config from dist
+  ansible.builtin.copy:
+    src: /var/www/html/dvwa/config/config.inc.php.dist
+    dest: /var/www/html/dvwa/config/config.inc.php
+    remote_src: yes
+    owner: www-data
+    group: www-data
+    mode: '0644'
+
+# "low" security level disables most input validation and mitigations,
+# giving students the widest attack surface for learning purposes.
+# Students can raise the level in the DVWA Security settings page.
+- name: Set default security level to low
+  ansible.builtin.replace:
+    path: /var/www/html/dvwa/config/config.inc.php
+    regexp: "'default_security_level' ] = 'impossible'"
+    replace: "'default_security_level' ] = 'low'"
+
+# allow_url_include is required for DVWA's Remote File Inclusion (RFI)
+# exercises. It is disabled in PHP by default for obvious security reasons —
+# enabling it here is intentional and appropriate for an isolated lab target.
+# Hardcoded to the Ubuntu 22.04 PHP 8.1 config path.
+- name: Enable allow_url_include for RFI challenges
+  ansible.builtin.copy:
+    dest: /etc/php/8.1/apache2/conf.d/99-dvwa.ini
+    content: |
+      allow_url_fopen = On
+      allow_url_include = On
+
+# Redirect the root URL to /dvwa/ so students can navigate to the machine's
+# IP directly without knowing the DVWA subpath.
+- name: Add root redirect to DVWA
+  ansible.builtin.copy:
+    dest: /etc/apache2/conf-available/dvwa-redirect.conf
+    content: |
+      RedirectMatch ^/$ /dvwa/
+
+- name: Enable redirect config
+  ansible.builtin.command: a2enconf dvwa-redirect
+  changed_when: true
+
+# Apache serves DVWA as www-data; the uploads directory must be world-writable
+# for DVWA's file upload vulnerability exercises.
+- name: Set DVWA directory ownership
+  ansible.builtin.file:
+    path: /var/www/html/dvwa
+    owner: www-data
+    group: www-data
+    recurse: yes
+
+- name: Set uploads directory writable
+  ansible.builtin.file:
+    path: /var/www/html/dvwa/hackable/uploads
+    mode: '0777'
+
+- name: Reload Apache
+  ansible.builtin.systemd:
+    name: apache2
+    state: reloaded
+
+# DVWA's database must be initialised via its web setup page — there is no
+# CLI alternative. This curl sequence logs in as admin and submits the
+# "Create / Reset Database" form, populating all tables. The cookie jar
+# preserves the session between the login POST and the setup POST.
+- name: Initialize DVWA database via web interface
+  ansible.builtin.shell: |
+    curl -s -c /tmp/dvwa-cookie.txt http://localhost/dvwa/login.php > /dev/null
+    curl -s -X POST \
+      -b /tmp/dvwa-cookie.txt -c /tmp/dvwa-cookie.txt \
+      --data-urlencode "username=admin" \
+      --data-urlencode "password=password" \
+      --data-urlencode "Login=Login" \
+      -L http://localhost/dvwa/login.php > /dev/null
+    curl -s -X POST \
+      -b /tmp/dvwa-cookie.txt -c /tmp/dvwa-cookie.txt \
+      --data-urlencode "create_db=Create / Reset Database" \
+      -L http://localhost/dvwa/setup.php > /tmp/dvwa-setup.log 2>&1
+    rm -f /tmp/dvwa-cookie.txt
+  changed_when: true

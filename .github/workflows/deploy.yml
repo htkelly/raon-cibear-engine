@@ -1,0 +1,102 @@
+name: Deploy Lab
+
+# Reusable workflow, called by a thin deploy.yml in each lab repo (e.g.
+# raon-cibear-pivoting-lab) via `uses: htkelly/raon-cibear-engine/.github/
+# workflows/deploy.yml@main`. See docs/adr/0013.
+#
+# cli.py resolves labs/, terraform/, images/, and packer/ relative to its own
+# location (this repo), but a lab's YAML now lives in the *calling* repo, not
+# here — so this workflow checks out both repos and stages the calling repo's
+# lab file into this repo's labs/ directory before running cli.py, rather
+# than teaching cli.py a second path convention.
+on:
+  workflow_call:
+    inputs:
+      lab:
+        description: "Lab name (must match <lab>.yaml in the calling repo's labs/ directory)"
+        required: true
+        type: string
+      allowed_cidrs:
+        description: >
+          CIDR(s) allowed to reach the gateway (your own public IP, e.g.
+          203.0.113.5/32 — space-separate multiple). Required: this job runs
+          on a GitHub-hosted runner, not your machine, so cli.py's own IP
+          auto-detection would pick up GitHub's IP instead of yours.
+        required: true
+        type: string
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+      AWS_SESSION_TOKEN:
+        required: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      # Lab images are region-specific and image-registry.yaml records the
+      # region they were built in; stock images resolve per-region at deploy
+      # time. Pinned to match the registry.
+      AWS_DEFAULT_REGION: us-east-1
+      # Workflow inputs are assigned to env vars rather than interpolated
+      # directly into the run: step below — direct ${{ inputs.* }} interpolation
+      # into a shell command is a known script-injection vector for untrusted
+      # workflow_dispatch input.
+      LAB_NAME: ${{ inputs.lab }}
+      ALLOWED_CIDRS: ${{ inputs.allowed_cidrs }}
+    steps:
+      - name: Check out the calling lab repo
+        uses: actions/checkout@v4
+        with:
+          path: lab-repo
+
+      - name: Check out raon-cibear-engine
+        uses: actions/checkout@v4
+        with:
+          repository: htkelly/raon-cibear-engine
+          path: engine
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install -r engine/requirements.txt
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Stage the lab definition
+        run: |
+          mkdir -p engine/labs
+          cp "lab-repo/labs/${LAB_NAME}.yaml" "engine/labs/${LAB_NAME}.yaml"
+
+      - name: Deploy lab
+        # ALLOWED_CIDRS is deliberately unquoted so a space-separated list of
+        # multiple CIDRs word-splits into separate --allowed-cidrs arguments
+        # (cli.py's argparse uses nargs="+"). LAB_NAME is quoted since it's a
+        # single value.
+        working-directory: engine
+        run: python cli.py deploy --lab "$LAB_NAME" --allowed-cidrs $ALLOWED_CIDRS
+
+      - name: Upload WireGuard client config
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wireguard-config
+          path: engine/lab-gw.conf
+          if-no-files-found: ignore
+
+      - name: Upload deploy summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-summary
+          path: engine/deploy-summary.json
+          if-no-files-found: ignore

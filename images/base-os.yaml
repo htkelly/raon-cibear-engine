@@ -1,0 +1,48 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Base-OS catalog. Each entry records everything Packer needs in order to
+# resolve and connect to a stock vendor AMI, so that an image manifest only
+# has to name a base OS. See docs/adr/0009.
+#
+# This is also what lets a lab definition say `base_os: ubuntu-22.04` for a
+# machine that needs no custom image at all (the gateway, a bare jump host)
+# instead of pinning a region-specific AMI ID by hand — cli.py resolves the
+# most recent matching AMI at deploy time.
+#
+# Adding a new base operating system is a new entry here; nothing else changes.
+
+ubuntu-22.04:
+  # 099720109477 is Canonical's official AWS account.
+  owner: "099720109477"
+  filter: "ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*"
+  communicator: ssh
+  username: ubuntu
+  # Canonical's official AMIs register /dev/sda1 as the root device, even
+  # though the guest sees it as xvda/nvme0n1 depending on instance type.
+  # Needed so Packer can resize the root volume for images that need more
+  # than the base OS's default — get this wrong and Packer silently attaches
+  # an extra, unused volume instead of resizing the real one.
+  root_device_name: /dev/sda1
+
+debian-12:
+  # 136693071363 is Debian's official AWS account (cloud.debian.org).
+  owner: "136693071363"
+  filter: "debian-12-amd64-*"
+  communicator: ssh
+  username: admin
+  # Debian's official AMIs register xvda as the root device, unlike Ubuntu's
+  # sda1 — confirmed against the Debian wiki, not assumed from the Ubuntu entry.
+  root_device_name: /dev/xvda
+
+# Windows is not yet supported end-to-end. The build side would work from an
+# entry like the one below, but two deploy-side gaps must be closed first:
+# terraform/machine-userdata.sh.tpl is bash-only and cannot deliver the Lab
+# Password to a Windows instance, and the Guacamole RDP connection block has
+# no credential wiring. See docs/adr/0009.
+#
+# windows-2022:
+#   owner: "801119661308"        # Amazon's Windows AMI account
+#   filter: "Windows_Server-2022-English-Full-Base-*"
+#   communicator: winrm
+#   username: Administrator

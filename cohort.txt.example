@@ -1,0 +1,22 @@
+# Cohort file — one AWS account ID per line, '#' starts a comment.
+#
+# Copy this to cohort.txt (which is gitignored) and fill in the AWS account IDs
+# of the students taking the module. Lab images are private to the account that
+# built them, so each student's account must be granted launch access before
+# they can deploy anything:
+#
+#   python cli.py share-image --all --accounts cohort.txt
+#
+# The command is idempotent, so re-running it after adding a late enrolment is
+# safe and cheap. An account ID that AWS rejects is reported and skipped rather
+# than aborting the run, so one bad line cannot strand the rest of the cohort.
+#
+# Re-run it after rebuilding an image: a rebuild produces a new AMI that is
+# shared with nobody, and 'cli.py build' will warn you when that has happened.
+#
+# Keep this file out of version control — it identifies individual students,
+# and this repository is mirrored into the student-facing template repo.
+# See docs/adr/0010.
+
+# 123456789012
+# 210987654321
