@@ -1228,8 +1228,8 @@ def main():
         description="Deploy and manage security lab environments on AWS.",
         epilog=(
             "Examples:\n"
-            "  python cli.py deploy --lab webapp-pentest-lab\n"
-            "  python cli.py deploy --lab pivoting-lab --allowed-cidrs 203.0.113.5/32\n"
+            "  python cli.py deploy --lab webapp-pentest\n"
+            "  python cli.py deploy --lab pivoting --allowed-cidrs 203.0.113.5/32\n"
             "  python cli.py build --image lab-web\n"
             "  python cli.py share-image --all --accounts cohort.txt\n"
             "  python cli.py share-image --image lab-web --account-id 123456789012\n"

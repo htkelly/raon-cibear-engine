@@ -1,7 +1,7 @@
 name: Deploy Lab
 
 # Reusable workflow, called by a thin deploy.yml in each lab repo (e.g.
-# raon-cibear-pivoting-lab) via `uses: htkelly/raon-cibear-engine/.github/
+# raon-cibear-lab-pivoting) via `uses: htkelly/raon-cibear-engine/.github/
 # workflows/deploy.yml@main`. See docs/adr/0013.
 #
 # cli.py resolves labs/, terraform/, images/, and packer/ relative to its own

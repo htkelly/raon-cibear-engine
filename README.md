@@ -27,7 +27,7 @@ Lab images are **private to the account that built them**. Deploying from any ot
 
 ## Usage
 
-This repo is not deployed from directly — a lab's own repo (e.g. `raon-cibear-pivoting-lab`) carries a thin GitHub Actions workflow that calls into this repo's reusable `deploy.yml`/`destroy.yml`. The commands below are for the educator working locally: building images, sharing them, and scaffolding new labs.
+This repo is not deployed from directly — a lab's own repo (e.g. `raon-cibear-lab-pivoting`) carries a thin GitHub Actions workflow that calls into this repo's reusable `deploy.yml`/`destroy.yml`. The commands below are for the educator working locally: building images, sharing them, and scaffolding new labs.
 
 ### Build lab images
 
@@ -64,7 +64,7 @@ A lab definition is a YAML file describing a gateway, a network, and a list of m
 Other per-machine fields: `name`, `enabled`, `instance_type`, `subnet` (`public` or `private`), `open_ports`, `os_family`, and `guac_protocol` (`ssh`, `vnc`, or `rdp`).
 
 ```yaml
-name: webapp-pentest-lab
+name: webapp-pentest
 
 gateway:
   base_os: ubuntu-22.04
