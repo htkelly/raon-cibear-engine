@@ -2,12 +2,15 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# CLI entry point for the lab-deploy tool.
-# Provides five subcommands:
+# CLI entry point for the raon-cibear engine.
+# Provides eight subcommands:
+#   new-lab      — scaffold a new Lab Repo from lab-generic.yaml
 #   build        — build custom lab machine AMIs using Packer + Ansible
 #   share-image  — share a built AMI with another AWS account
 #   deploy       — provision lab infrastructure on AWS using Terraform
 #   status       — print the current state of a deployed lab
+#   capture      — capture a student's machine into an AMI and share it for grading
+#   grade        — run a lab's grading checks against submitted AMIs
 #   destroy      — tear down all AWS resources created by deploy
 #
 # AWS credentials are picked up from the environment or ~/.aws config.
@@ -20,8 +23,11 @@ import datetime
 import json
 import os
 import secrets
+import shutil
+import socket
 import subprocess
 import sys
+import time
 import urllib.request
 
 import boto3
@@ -36,6 +42,12 @@ PACKER_DIR = os.path.join(os.path.dirname(__file__), "packer")
 # Image manifests (one YAML per buildable image) plus the base-OS catalog.
 IMAGES_DIR = os.path.join(os.path.dirname(__file__), "images")
 BASE_OS_FILE = os.path.join(IMAGES_DIR, "base-os.yaml")
+# EFF's short wordlist #1, vendored verbatim — the source of Lab Password words.
+WORDLIST_FILE = os.path.join(os.path.dirname(__file__), "wordlists", "eff_short_wordlist_1.txt")
+# Seed Lab Definition and repo scaffold that `cli.py new-lab` copies from.
+# See docs/adr/0017.
+GENERIC_LAB_FILE = os.path.join(os.path.dirname(__file__), "lab-generic.yaml")
+LAB_TEMPLATE_DIR = os.path.join(os.path.dirname(__file__), "lab-template")
 # terraform.tfvars.json is written by write_tfvars() and read by Terraform.
 # It is deleted by destroy() to avoid stale values on future deploys.
 TFVARS_FILE = os.path.join(TERRAFORM_DIR, "terraform.tfvars.json")
@@ -49,6 +61,11 @@ REGISTRY_FILE = os.path.join(os.path.dirname(__file__), "image-registry.yaml")
 # gitignored: these are student AWS account IDs, and this repo is mirrored
 # into the student-facing template repo. See ADR 0010.
 SHARING_STATE_FILE = os.path.join(os.path.dirname(__file__), ".image-sharing.json")
+# Machine-readable counterpart to the human-readable deploy output, uploaded as
+# a CI artifact and read by the deployer app.
+SUMMARY_FILE = os.path.join(os.path.dirname(__file__), "deploy-summary.json")
+# Same idea for capture: which Captured Images were made and where they went.
+CAPTURE_SUMMARY_FILE = os.path.join(os.path.dirname(__file__), "capture-summary.json")
 # Regenerated from the manifest's roles list on every build, then handed to
 # Packer's ansible provisioner. A build artefact, not source.
 GENERATED_PLAYBOOK = os.path.join(PACKER_DIR, "ansible", ".build-playbook.yml")
@@ -69,35 +86,87 @@ def generate_wireguard_keypair():
     return base64.b64encode(private_bytes).decode(), base64.b64encode(public_bytes).decode()
 
 
-# Word list for generate_lab_password(). Short, common, unambiguous-to-type
-# words only — no lookalikes, no punctuation — since students type this
-# password into several browser-rendered login prompts (SSH, VNC, RDP,
-# Guacamole), not just paste it.
-LAB_PASSWORD_WORDS = [
-    "raven", "forest", "meadow", "cobalt", "granite", "willow", "harbor", "canyon", "tundra", "copper",
-    "maple", "cedar", "otter", "falcon", "badger", "desert", "glacier", "horizon", "lagoon", "orchid",
-    "summit", "boulder", "ember", "frost", "thistle", "heron", "juniper", "lantern", "marsh", "nectar",
-    "olive", "pebble", "quartz", "ridge", "sable", "timber", "umber", "valley", "walnut", "amber",
-    "birch", "cliff", "dune", "echo", "fern", "grove", "haven", "islet", "jade", "kelp",
-    "lark", "moss", "nook", "opal", "pine", "quill", "reed", "slate", "teal", "vale",
-    "wren", "yew", "alder", "brook", "clover", "delta", "elm", "gale", "hollow", "ivy",
-    "jasper", "knoll", "lilac", "mesa", "nimbus", "oak", "prairie", "quail", "rowan", "spruce",
-    "thicket", "umbra", "vista", "wisp", "yarrow", "basalt", "chestnut", "dusk", "ferry", "gulf",
-    "hazel", "inlet", "jetty", "karst", "loam", "cove", "drift", "flint", "gable", "spire",
-]
+def load_password_words():
+    """Load the word list generate_lab_password() draws from.
+
+    EFF's short wordlist #1, vendored verbatim in wordlists/ — 1296 words of
+    3-5 characters each, designed for exactly this trade-off between entropy
+    and being typable by hand. See wordlists/README.md for the citation and
+    for why this replaced a hand-rolled list.
+
+    The file keeps EFF's original two-column format (dice roll, tab, word) so
+    it stays byte-identical to what EFF publishes; only the word is used here.
+    """
+    if not os.path.exists(WORDLIST_FILE):
+        print(f"Error: word list not found: {WORDLIST_FILE}", file=sys.stderr)
+        sys.exit(1)
+    words = []
+    with open(WORDLIST_FILE) as f:
+        for line in f:
+            parts = line.strip().split("\t")
+            if parts and parts[-1]:
+                words.append(parts[-1])
+    if not words:
+        print(f"Error: word list is empty: {WORDLIST_FILE}", file=sys.stderr)
+        sys.exit(1)
+    return words
 
 
 def generate_lab_password():
     """Generate a fresh Lab Password: three words and a two-digit suffix.
 
-    Used as the shared secret across every machine in a lab (OS login, VNC,
-    RDP, and the Guacamole web login) — a passphrase rather than random hex
+    Used as the shared secret across every machine in one Deployment (OS login,
+    VNC, RDP, and the Guacamole web login) — a passphrase rather than random hex
     because students type this directly into several browser-rendered login
-    prompts, where copy/paste is often unreliable.
+    prompts, where copy/paste is often unreliable. See docs/adr/0001.
+
+    Three words from EFF's 1296-word list plus two digits is ~37.6 bits. The
+    hyphen separators also matter beyond readability: they make the passphrase
+    satisfy Windows' default local password-complexity policy, which wants
+    characters from three of four categories and would otherwise reject an
+    all-lowercase-plus-digits string (see terraform/machine-userdata.ps1.tpl).
     """
-    words = [secrets.choice(LAB_PASSWORD_WORDS) for _ in range(3)]
+    words = load_password_words()
+    chosen = [secrets.choice(words) for _ in range(3)]
     suffix = f"{secrets.randbelow(100):02d}"
-    return "-".join(words) + f"-{suffix}"
+    return "-".join(chosen) + f"-{suffix}"
+
+
+# Deployment IDs are used as filename components, and a WireGuard config's
+# filename becomes the tunnel's network interface name when imported — Linux
+# caps those at 15 characters. Lowercase alphanumerics only, and short enough
+# that "lab-<id>.conf" leaves room to spare. Digits and letters that are easy
+# to confuse when read back off a screen (0/o, 1/l) are excluded, since a
+# student may need to say or type this ID when asking for help.
+DEPLOYMENT_ID_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"
+DEPLOYMENT_ID_LENGTH = 8
+
+
+def generate_deployment_id():
+    """Generate a fresh Deployment ID: a short random code identifying one deploy.
+
+    A lab name says which Lab Definition was deployed; it says nothing about
+    which run. This fills that gap, and is generated at the same point and in
+    the same way as the Lab Password. See docs/adr/0016.
+
+    Its first use is naming the WireGuard config file, but nothing about it is
+    WireGuard-specific — capture also uses it to name a Captured Image after
+    the Deployment the image came from.
+    """
+    return "".join(secrets.choice(DEPLOYMENT_ID_ALPHABET) for _ in range(DEPLOYMENT_ID_LENGTH))
+
+
+def wireguard_config_filename(deployment_id):
+    """Filename for a Deployment's WireGuard client config.
+
+    Deliberately does *not* include the lab name. A WireGuard client app names
+    the tunnel after the file, and Linux interface names cap at 15 characters —
+    "webapp-pentest" alone is already 14, so a "<lab-name>-<deployment-id>"
+    scheme (as first sketched in docs/adr/0016) could not fit. The Deployment ID
+    alone is what has to be unique; the lab name is recorded in
+    deploy-summary.json, which is where anything needing it should look.
+    """
+    return f"lab-{deployment_id}.conf"
 
 
 def get_current_ip():
@@ -150,6 +219,92 @@ def validate_lab(lab):
             )
             sys.exit(1)
         validate_image_ref(m, f"machine '{m['name']}'")
+    validate_capture(lab)
+
+
+def validate_capture(lab):
+    """Check the capture-and-grading fields hang together (docs/adr/0012, 0014).
+
+    Run as part of validate_lab, so an authoring mistake here surfaces at deploy
+    time rather than weeks later when a student first presses Capture — by which
+    point the deployment that was supposed to be submitted may be gone.
+
+    Every field involved is optional: a lab with nothing to submit declares no
+    capturable machines and never mentions a grading account.
+    """
+    grading_account = lab.get("grading_account_id")
+    if grading_account is not None:
+        # Quoting matters in YAML here: an unquoted 12-digit account ID with a
+        # leading zero is parsed as an integer and loses it. Checking the type
+        # catches that, which a regex on str(value) would silently accept.
+        if not isinstance(grading_account, str) or not (
+            grading_account.isdigit() and len(grading_account) == 12
+        ):
+            print(
+                f"Error: grading_account_id must be a quoted 12-digit AWS account ID, "
+                f"got {grading_account!r}. Quote it in the YAML "
+                f"(grading_account_id: \"012345678901\") so a leading zero survives parsing.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+    capturable = [m for m in lab.get("machines", []) if m.get("capturable")]
+    for m in lab.get("machines", []):
+        checks = m.get("grading_checks")
+        if checks and not m.get("capturable"):
+            print(
+                f"Error: machine '{m['name']}' declares grading_checks but is not "
+                f"capturable. Grading runs against a Captured Image, so a machine with "
+                f"checks must also be marked 'capturable: true'.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        for check in checks or []:
+            if not check_command(check):
+                print(
+                    f"Error: machine '{m['name']}' has a grading_checks entry with no "
+                    f"command: {check!r}. Each entry is either a shell command string, "
+                    f"or a mapping with 'command' (and optionally 'name').",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+
+    # A capturable machine with nowhere to send the image is the failure this
+    # ADR 0012 field exists to prevent, so it is an error rather than a warning:
+    # capture would otherwise appear to succeed while the educator received
+    # nothing, with no signal to either party that anything was wrong.
+    if capturable and not grading_account:
+        names = ", ".join(m["name"] for m in capturable)
+        print(
+            f"Error: machine(s) {names} are marked capturable, but the lab has no "
+            f"grading_account_id — there is no account to share a Captured Image with. "
+            f"Add the educator's 12-digit AWS account ID to the lab definition.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
+def check_command(check):
+    """The shell command of a grading_checks entry, or None if it has none.
+
+    An entry is either a bare command string or a mapping carrying `command`
+    plus an optional display `name`. Both forms are accepted for the same reason
+    an image manifest's `roles` list accepts both — the short form reads better
+    for the common case, and the mapping is there when a label is worth having.
+    """
+    if isinstance(check, str):
+        return check.strip() or None
+    if isinstance(check, dict):
+        command = check.get("command")
+        return command.strip() if isinstance(command, str) and command.strip() else None
+    return None
+
+
+def check_name(check, index):
+    """Display label for a grading check — its `name`, else its position."""
+    if isinstance(check, dict) and check.get("name"):
+        return str(check["name"])
+    return f"check {index + 1}"
 
 
 def validate_image_ref(spec, label):
@@ -260,7 +415,7 @@ def clear_current_lab():
         os.remove(CURRENT_LAB_FILE)
 
 
-def write_tfvars(lab, amis, usernames, lab_password, gateway_allowed_cidrs, wg_server_private, wg_server_public, wg_client_private, wg_client_public):
+def write_tfvars(lab, amis, usernames, lab_password, deployment_id, gateway_allowed_cidrs, wg_server_private, wg_server_public, wg_client_private, wg_client_public):
     """Serialise the lab definition and generated keys to terraform.tfvars.json.
 
     Terraform reads this file automatically because it matches the tfvars.json
@@ -279,6 +434,11 @@ def write_tfvars(lab, amis, usernames, lab_password, gateway_allowed_cidrs, wg_s
             "name": lab["name"],
             "ssh_key_name": lab.get("ssh_key_name"),
             "lab_password": lab_password,
+            # Passed through to Terraform (rather than kept only in cli.py) for
+            # the same reason as lab_password: it becomes a Terraform output, so
+            # "cli.py status" can re-derive the WireGuard config filename for a
+            # deploy that happened in an earlier session or on another machine.
+            "deployment_id": deployment_id,
             "gateway_allowed_cidrs": gateway_allowed_cidrs,
             "wireguard_server_private_key": wg_server_private,
             "wireguard_server_public_key": wg_server_public,
@@ -700,6 +860,125 @@ def preflight_image_access(amis, registry, region):
           file=sys.stderr)
 
 
+LAB_NAME_PLACEHOLDER = "__LAB_NAME__"
+
+
+def validate_lab_name(name):
+    """Check a new lab's name is usable as a repo name, a filename, and a tag.
+
+    Rejected rather than sanitised: a name silently changed out from under the
+    educator would then disagree with whatever they typed into the deployer's
+    ?lab= URL parameter, and that mismatch surfaces much later as a confusing
+    "lab definition not found" during a student's deploy.
+
+    Note the name carries no "-lab" suffix — the lab is `pivoting`, not
+    `pivoting-lab`. The lab- marker lives in the repo name prefix instead.
+    See docs/adr/0018.
+    """
+    if not name or not all(c.isalnum() or c == "-" for c in name):
+        print(f"Error: lab name '{name}' must contain only letters, digits, and hyphens.",
+              file=sys.stderr)
+        sys.exit(1)
+    if name != name.lower():
+        print(f"Error: lab name '{name}' must be lowercase — it becomes a repo name, "
+              f"a filename, and an AWS resource tag.", file=sys.stderr)
+        sys.exit(1)
+    if name.startswith("-") or name.endswith("-"):
+        print(f"Error: lab name '{name}' must not start or end with a hyphen.", file=sys.stderr)
+        sys.exit(1)
+    if name.endswith("-lab") or name.startswith("lab-"):
+        print(f"Error: lab name '{name}' should not carry a 'lab' prefix or suffix — the "
+              f"repo is named raon-cibear-lab-{name.removeprefix('lab-').removesuffix('-lab')} "
+              f"and the marker lives there. See docs/adr/0018.", file=sys.stderr)
+        sys.exit(1)
+
+
+def cmd_new_lab(args):
+    """Scaffold a new Lab Repo on disk from lab-generic.yaml and lab-template/.
+
+    Creates a complete, independent repo directory — one Lab Definition plus the
+    thin workflows that call this engine's reusable ones — for the educator to
+    push wherever they want. It deliberately does not touch GitHub: creating a
+    remote repo is an outward-facing, hard-to-undo action, and doing it from a
+    scaffolding command would mean `new-lab` could not be safely re-run or
+    experimented with. See docs/adr/0017.
+
+    There is no central labs/ copy of the result. One lab, one repo — this
+    project has twice had to fix a manual-sync trap (ADR 0007, ADR 0013) and
+    does not need a third.
+    """
+    validate_lab_name(args.name)
+
+    for required in (GENERIC_LAB_FILE, LAB_TEMPLATE_DIR):
+        if not os.path.exists(required):
+            print(f"Error: missing scaffold source: {required}", file=sys.stderr)
+            sys.exit(1)
+
+    repo_name = f"raon-cibear-lab-{args.name}"
+    parent = os.path.abspath(args.path) if args.path else os.path.dirname(os.path.abspath(
+        os.path.dirname(__file__)))
+    target = os.path.join(parent, repo_name)
+
+    if os.path.exists(target):
+        print(f"Error: {target} already exists. Delete it or pass --path to scaffold "
+              f"somewhere else.", file=sys.stderr)
+        sys.exit(1)
+    if not os.path.isdir(parent):
+        print(f"Error: parent directory does not exist: {parent}", file=sys.stderr)
+        sys.exit(1)
+
+    def substitute(text):
+        return text.replace(LAB_NAME_PLACEHOLDER, args.name)
+
+    # Copy the template tree, substituting the lab name into every file. All of
+    # them are small text files, so this is a read-transform-write rather than a
+    # copy followed by an edit pass.
+    written = []
+    for root, _dirs, files in os.walk(LAB_TEMPLATE_DIR):
+        relative = os.path.relpath(root, LAB_TEMPLATE_DIR)
+        out_dir = target if relative == "." else os.path.join(target, relative)
+        os.makedirs(out_dir, exist_ok=True)
+        for filename in sorted(files):
+            with open(os.path.join(root, filename)) as f:
+                content = substitute(f.read())
+            out_path = os.path.join(out_dir, substitute(filename))
+            with open(out_path, "w") as f:
+                f.write(content)
+            written.append(os.path.relpath(out_path, target))
+
+    with open(GENERIC_LAB_FILE) as f:
+        lab_yaml = substitute(f.read())
+    lab_path = os.path.join(target, "labs", f"{args.name}.yaml")
+    os.makedirs(os.path.dirname(lab_path), exist_ok=True)
+    with open(lab_path, "w") as f:
+        f.write(lab_yaml)
+    written.append(os.path.relpath(lab_path, target))
+
+    # git init only — no commit, no remote, no push. The scaffold is left as
+    # unstaged changes so the educator can read the diff before it becomes
+    # history, and choose their own remote.
+    git_initialised = False
+    if shutil.which("git"):
+        result = subprocess.run(
+            ["git", "init", "-b", "main", target],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        git_initialised = result.returncode == 0
+
+    print(f"Created {repo_name} at {target}\n")
+    for path in sorted(written):
+        print(f"  {path}")
+    print()
+    if git_initialised:
+        print("  Initialised an empty git repo (no commit made).")
+    print("\nNext steps:")
+    print(f"  1. Edit labs/{args.name}.yaml — the TODOs in it are the parts that must change.")
+    print(f"  2. Delete the machines the exercise doesn't need.")
+    print(f"  3. Commit, then push to a GitHub repo named '{repo_name}' and mark it a "
+          f"template repo so students can use it.")
+    print(f"  4. Point the deployer app at it with ?lab={args.name}&repo={repo_name}")
+
+
 def cmd_build(args):
     """Build one or all lab images with Packer + Ansible.
 
@@ -833,6 +1112,34 @@ def cmd_build(args):
             print("  (or re-run the build with --reshare to do it automatically)")
 
 
+def share_ami_with_account(ec2, ami_id, account_id, snapshot_ids):
+    """Grant one account launch access to one AMI and its backing snapshots.
+
+    Snapshot access is granted alongside the AMI because launch permission on
+    its own is not enough — the target account cannot launch without
+    createVolumePermission on the backing EBS snapshot(s) too. That pairing is
+    the whole reason this is a named function rather than a bare API call: it is
+    the step that is easy to half-do, and both callers (cli.py share-image for
+    Lab Images, cli.py capture for Captured Images) need it done the same way.
+    """
+    ec2.modify_image_attribute(
+        ImageId=ami_id,
+        LaunchPermission={"Add": [{"UserId": account_id}]},
+    )
+    for snapshot_id in snapshot_ids:
+        ec2.modify_snapshot_attribute(
+            SnapshotId=snapshot_id,
+            Attribute="createVolumePermission",
+            OperationType="add",
+            UserIds=[account_id],
+        )
+
+
+def ami_snapshot_ids(image):
+    """EBS snapshot IDs backing an AMI, from a describe_images entry."""
+    return [bdm["Ebs"]["SnapshotId"] for bdm in image.get("BlockDeviceMappings", []) if "Ebs" in bdm]
+
+
 def share_image_with_accounts(image_name, registry, account_ids, sharing):
     """Grant launch access on one image's AMI and its snapshots to each account.
 
@@ -855,9 +1162,7 @@ def share_image_with_accounts(image_name, registry, account_ids, sharing):
         image = ec2.describe_images(ImageIds=[ami_id])["Images"][0]
     except (ClientError, IndexError) as e:
         return 0, [(None, f"could not read {ami_id} for '{image_name}': {e}")]
-    snapshot_ids = [
-        bdm["Ebs"]["SnapshotId"] for bdm in image.get("BlockDeviceMappings", []) if "Ebs" in bdm
-    ]
+    snapshot_ids = ami_snapshot_ids(image)
 
     # Sharing state is per-AMI: if this image has been rebuilt since the last
     # share, previously-shared accounts do not carry over to the new AMI.
@@ -869,17 +1174,7 @@ def share_image_with_accounts(image_name, registry, account_ids, sharing):
     successes, failures = 0, []
     for account_id in account_ids:
         try:
-            ec2.modify_image_attribute(
-                ImageId=ami_id,
-                LaunchPermission={"Add": [{"UserId": account_id}]},
-            )
-            for snapshot_id in snapshot_ids:
-                ec2.modify_snapshot_attribute(
-                    SnapshotId=snapshot_id,
-                    Attribute="createVolumePermission",
-                    OperationType="add",
-                    UserIds=[account_id],
-                )
+            share_ami_with_account(ec2, ami_id, account_id, snapshot_ids)
         except ClientError as e:
             failures.append((account_id, str(e)))
             continue
@@ -989,6 +1284,8 @@ def cmd_deploy(args):
 
     print("Generating Lab Password...")
     lab_password = generate_lab_password()
+    deployment_id = generate_deployment_id()
+    print(f"Deployment ID: {deployment_id}")
 
     print("Initialising Terraform...")
     bucket, region = ensure_state_bucket()
@@ -1001,7 +1298,7 @@ def cmd_deploy(args):
     usernames = resolve_lab_usernames(lab)
     preflight_image_access(amis, registry, region)
 
-    write_tfvars(lab, amis, usernames, lab_password, allowed_cidrs, wg_server_private, wg_server_public, wg_client_private, wg_client_public)
+    write_tfvars(lab, amis, usernames, lab_password, deployment_id, allowed_cidrs, wg_server_private, wg_server_public, wg_client_private, wg_client_public)
 
     print("Applying Terraform configuration (this may take a few minutes)...\n")
     run(["terraform", "apply", "-auto-approve"], capture_stderr=True)
@@ -1009,7 +1306,34 @@ def cmd_deploy(args):
     set_current_lab(args.lab)
 
     print("\nDeployment complete.")
-    _print_outputs(wg_client_private=wg_client_private, wg_server_public=wg_server_public, lab_password=lab_password)
+    _print_outputs(
+        wg_client_private=wg_client_private,
+        wg_server_public=wg_server_public,
+        lab_password=lab_password,
+        deployment_id=deployment_id,
+    )
+
+
+def terraform_outputs():
+    """Read `terraform output -json` as a dict, or None if there is nothing there.
+
+    Returns None for every flavour of "no deploy to read" — a failed command,
+    empty output, unparseable output, or an empty object — so callers can treat
+    the absence of a deployment as one case rather than four.
+    """
+    result = subprocess.run(
+        ["terraform", "output", "-json"],
+        cwd=TERRAFORM_DIR,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    try:
+        outputs = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    return outputs or None
 
 
 def cmd_status(_args):
@@ -1022,23 +1346,8 @@ def cmd_status(_args):
     bucket, region = ensure_state_bucket()
     terraform_init(bucket, region, lab_name)
 
-    result = subprocess.run(
-        ["terraform", "output", "-json"],
-        cwd=TERRAFORM_DIR,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if result.returncode != 0 or not result.stdout.strip() or result.stdout.strip() == b"{}":
-        print("No lab is currently deployed.")
-        return
-
-    try:
-        outputs = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        print("No lab is currently deployed.")
-        return
-
-    if not outputs:
+    outputs = terraform_outputs()
+    if outputs is None:
         print("No lab is currently deployed.")
         return
 
@@ -1082,6 +1391,7 @@ def cmd_destroy(args):
         amis,
         usernames,
         lab_password="unused-for-destroy",
+        deployment_id="unused-for-destroy",
         gateway_allowed_cidrs=["0.0.0.0/0"],
         wg_server_private="",
         wg_server_public="",
@@ -1095,14 +1405,486 @@ def cmd_destroy(args):
     run(["terraform", "destroy", "-auto-approve"], capture_stderr=True)
     if os.path.exists(TFVARS_FILE):
         os.remove(TFVARS_FILE)
-    summary_path = os.path.join(os.path.dirname(__file__), "deploy-summary.json")
-    if os.path.exists(summary_path):
-        os.remove(summary_path)
+    # Remove the destroyed Deployment's WireGuard config before the summary that
+    # names it — its keys and gateway endpoint are dead now, and leaving it on
+    # disk means a directory that accumulates one stale tunnel file per deploy.
+    # Read the name from the summary rather than globbing, so this can only ever
+    # delete the file this deploy wrote.
+    try:
+        with open(SUMMARY_FILE) as f:
+            conf_name = json.load(f).get("wireguard_config_file")
+    except (OSError, json.JSONDecodeError):
+        conf_name = None
+    if conf_name:
+        conf_path = os.path.join(os.path.dirname(__file__), conf_name)
+        if os.path.exists(conf_path):
+            os.remove(conf_path)
+            print(f"Removed stale WireGuard config: {conf_name}")
+    if os.path.exists(SUMMARY_FILE):
+        os.remove(SUMMARY_FILE)
     clear_current_lab()
     print("\nLab destroyed successfully.")
 
 
-def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, lab_password=None):
+def capturable_machines(lab):
+    """Enabled machines in a Lab Definition marked `capturable: true`.
+
+    Disabled machines are excluded because there is no running instance to
+    capture — a machine authored `enabled: false` was never deployed.
+    """
+    return [m for m in lab.get("machines", []) if m.get("capturable") and m.get("enabled", True)]
+
+
+def cmd_capture(args):
+    """Capture capturable machines into Captured Images and share them for grading.
+
+    A Captured Image is a one-off AMI of a Student's own, possibly-modified
+    machine, shared once to the Grading Account named in the Lab Definition. It
+    is deliberately *not* added to image-registry.yaml: it is a submission, not a
+    reusable Lab Image. See docs/adr/0012.
+
+    Deliberately a separate action from destroy — a Student may want to submit a
+    checkpoint mid-exercise without tearing the lab down, and folding capture
+    into destroy would slow the common case (cleaning up) for the sake of the
+    rarer one (submitting).
+    """
+    lab_name = args.lab or get_current_lab()
+    if not lab_name:
+        print("Error: no lab specified and no lab is currently deployed.", file=sys.stderr)
+        sys.exit(1)
+
+    lab = load_lab(lab_name)
+    validate_lab(lab)
+
+    targets = capturable_machines(lab)
+    if not targets:
+        print(
+            f"Error: no machine in lab '{lab_name}' is marked 'capturable: true', so there "
+            f"is nothing to submit. The educator marks the machine whose disk state matters "
+            f"for grading in the lab definition — most machines in a lab are infrastructure "
+            f"and are never captured.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    grading_account = lab["grading_account_id"]
+
+    bucket, region = ensure_state_bucket()
+    terraform_init(bucket, region, lab_name)
+    outputs = terraform_outputs()
+    if outputs is None:
+        print(
+            f"Error: lab '{lab_name}' does not appear to be deployed — there is no "
+            f"Terraform state to read instance IDs from. Capture works against a running "
+            f"deployment, so deploy first.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    deployed = outputs.get("machines", {}).get("value", {})
+    deployment_id = outputs.get("deployment_id", {}).get("value") or "unknown"
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    ec2 = boto3.client("ec2", region_name=region)
+    print(f"Capturing from deployment {deployment_id} of lab '{lab_name}'")
+    print(f"Grading account: {grading_account}\n")
+
+    captured = []
+    for machine in targets:
+        name = machine["name"]
+        entry = {"machine": name, "ami_id": None, "ami_name": None,
+                 "shared_with": None, "error": None}
+        captured.append(entry)
+
+        instance = deployed.get(name)
+        if not instance or not instance.get("instance_id"):
+            entry["error"] = "no running instance found in Terraform state"
+            print(f"  {name}: SKIPPED — {entry['error']}", file=sys.stderr)
+            continue
+
+        # The Deployment ID is what makes this name unique. Without it, a student
+        # capturing the same machine from a second deployment would collide with
+        # their own earlier submission (AMI names must be unique per account).
+        ami_name = f"capture-{lab_name}-{name}-{deployment_id}-{stamp}"
+        entry["ami_name"] = ami_name
+
+        try:
+            print(f"  {name}: creating image from {instance['instance_id']}...")
+            response = ec2.create_image(
+                InstanceId=instance["instance_id"],
+                Name=ami_name,
+                Description=(
+                    f"Captured Image of machine '{name}' from lab '{lab_name}', "
+                    f"deployment {deployment_id}."
+                ),
+                # AWS reboots the instance by default so the snapshot is
+                # filesystem-consistent. --no-reboot trades that guarantee for
+                # not interrupting a student mid-exercise; the default keeps the
+                # guarantee, because a submission that can't be read reliably is
+                # worse than a lab session briefly interrupted.
+                NoReboot=args.no_reboot,
+                TagSpecifications=[{
+                    "ResourceType": "image",
+                    "Tags": [
+                        {"Key": "Name", "Value": ami_name},
+                        {"Key": "raon-cibear:lab", "Value": lab_name},
+                        {"Key": "raon-cibear:machine", "Value": name},
+                        {"Key": "raon-cibear:deployment-id", "Value": deployment_id},
+                        {"Key": "raon-cibear:kind", "Value": "captured-image"},
+                    ],
+                }],
+            )
+            ami_id = response["ImageId"]
+            entry["ami_id"] = ami_id
+            print(f"  {name}: {ami_id} — waiting for it to become available "
+                  f"(this usually takes several minutes)...")
+
+            # Wait before sharing so a reported success means the educator can
+            # actually launch it. Snapshot IDs also have to be readable to grant
+            # createVolumePermission, which share_ami_with_account needs.
+            waiter = ec2.get_waiter("image_available")
+            waiter.wait(ImageIds=[ami_id], WaiterConfig={"Delay": 15, "MaxAttempts": 80})
+
+            image = ec2.describe_images(ImageIds=[ami_id])["Images"][0]
+            share_ami_with_account(ec2, ami_id, grading_account, ami_snapshot_ids(image))
+            entry["shared_with"] = grading_account
+            print(f"  {name}: shared with {grading_account}")
+        except (ClientError, BotoCoreError, IndexError) as e:
+            # One machine failing must not abandon the others — same reasoning as
+            # cmd_share_image tolerating one bad account in a cohort.
+            entry["error"] = str(e)
+            print(f"  {name}: FAILED — {e}", file=sys.stderr)
+
+    summary = {
+        "deployment_id": deployment_id,
+        "lab_name": lab_name,
+        "grading_account_id": grading_account,
+        "captured": captured,
+    }
+    with open(CAPTURE_SUMMARY_FILE, "w") as f:
+        json.dump(summary, f, indent=2)
+
+    shared = [c for c in captured if c["shared_with"]]
+    print(f"\nCaptured and shared {len(shared)} of {len(captured)} machine(s).")
+    for c in captured:
+        state = f"shared with {c['shared_with']}" if c["shared_with"] else f"FAILED: {c['error']}"
+        print(f"  {c['machine']}: {c['ami_id'] or '-'} — {state}")
+    print("\nCaptured Images are not deleted by 'cli.py destroy' — a submission has to "
+          "outlive the lab it came from.")
+    if len(shared) != len(captured):
+        sys.exit(1)
+
+
+def read_submissions(path):
+    """Read the grading submissions list: one "<ami-id> <student-identifier>" per line.
+
+    Gitignored, for the same reason as the cohort file in ADR 0010 — it
+    identifies individual students by pairing them with their submitted work.
+
+    The student identifier is free text (the rest of the line) so an educator can
+    use whatever their institution actually gives them — a matriculation number,
+    an email, a name — without this tool imposing a format on it.
+    """
+    if not os.path.exists(path):
+        print(f"Error: submissions file not found: {path}", file=sys.stderr)
+        sys.exit(1)
+    submissions = []
+    with open(path) as f:
+        for lineno, raw in enumerate(f, start=1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split(None, 1)
+            ami_id = parts[0]
+            if not ami_id.startswith("ami-"):
+                print(f"Error: {path} line {lineno}: '{ami_id}' is not an AMI ID "
+                      f"(expected '<ami-id> <student identifier>').", file=sys.stderr)
+                sys.exit(1)
+            submissions.append((ami_id, parts[1].strip() if len(parts) > 1 else ami_id))
+    if not submissions:
+        print(f"Error: no submissions found in {path}.", file=sys.stderr)
+        sys.exit(1)
+    return submissions
+
+
+def grading_target_machine(lab, requested):
+    """Pick which machine's grading_checks a submission should be graded against.
+
+    A submission is one AMI, but a Lab Definition may mark more than one machine
+    capturable — in which case the tool cannot tell which one a given AMI came
+    from and asks rather than guessing at a student's grade.
+    """
+    targets = capturable_machines(lab)
+    if requested:
+        for m in targets:
+            if m["name"] == requested:
+                return m
+        known = ", ".join(m["name"] for m in targets) or "(none)"
+        print(f"Error: '{requested}' is not a capturable machine in this lab. "
+              f"Capturable machines: {known}", file=sys.stderr)
+        sys.exit(1)
+    if not targets:
+        print("Error: this lab marks no machine 'capturable: true', so it declares "
+              "nothing to grade.", file=sys.stderr)
+        sys.exit(1)
+    if len(targets) > 1:
+        names = ", ".join(m["name"] for m in targets)
+        print(f"Error: this lab has more than one capturable machine ({names}), so "
+              f"which one a submitted AMI came from is ambiguous. Pass --machine "
+              f"<name> to say which machine's grading_checks to run.", file=sys.stderr)
+        sys.exit(1)
+    return targets[0]
+
+
+def default_subnet_id(ec2):
+    """A subnet in the account's default VPC, for launching a graded instance into.
+
+    Grading runs in the educator's own account, on a throwaway instance that
+    exists for a couple of minutes. Using the default VPC keeps that from
+    requiring any provisioned networking of its own — deliberately unlike a
+    Deployment, which builds its own VPC precisely so lab machines are isolated.
+    """
+    subnets = ec2.describe_subnets(
+        Filters=[{"Name": "default-for-az", "Values": ["true"]}]
+    ).get("Subnets", [])
+    if not subnets:
+        print("Error: no default subnet found in this region. Grading launches its "
+              "temporary instance into the default VPC; create one, or run grading in "
+              "a region that has one.", file=sys.stderr)
+        sys.exit(1)
+    return subnets[0]["SubnetId"]
+
+
+def wait_for_ssh(host, port=22, timeout=300):
+    """Block until a TCP connect to the SSH port succeeds, or the timeout expires.
+
+    An instance reaching "running" only means the hypervisor started it; sshd
+    inside the guest comes up later. Polling the port is what distinguishes "the
+    check failed" from "we asked too early", which otherwise looks identical in
+    a pass/fail table.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=10):
+                return True
+        except OSError:
+            time.sleep(5)
+    return False
+
+
+def run_grading_checks(machine, host, username, key_file):
+    """Run each of a machine's grading_checks over SSH. Pass iff the command exits 0.
+
+    Exit code is the entire contract, and the tool never inspects what a command
+    actually does — that is what lets grading logic live wholly in the Lab
+    Definition, with no lab-specific code here. See docs/adr/0014.
+    """
+    results = []
+    for index, check in enumerate(machine.get("grading_checks") or []):
+        command = check_command(check)
+        label = check_name(check, index)
+        completed = subprocess.run(
+            [
+                "ssh",
+                "-i", key_file,
+                # The instance is brand new and single-use, so there is no known
+                # host key to compare against and nothing is gained by recording
+                # one. Writing to /dev/null keeps these throwaway hosts out of
+                # the educator's real known_hosts file.
+                "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=/dev/null",
+                "-o", "LogLevel=ERROR",
+                "-o", "ConnectTimeout=15",
+                "-o", "BatchMode=yes",
+                f"{username}@{host}",
+                command,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=120,
+        )
+        results.append({
+            "name": label,
+            "command": command,
+            "passed": completed.returncode == 0,
+            "exit_code": completed.returncode,
+            "output": completed.stdout.decode(errors="replace").strip()[-2000:],
+        })
+    return results
+
+
+def grade_one_submission(ec2, ami_id, student, machine, username, args, subnet_id, security_group_id):
+    """Launch one Captured Image, run its checks, and tear the instance back down.
+
+    Always terminates what it launched, including on failure — a grading run over
+    a whole cohort must not leave a trail of billed instances behind if a
+    submission misbehaves.
+    """
+    instance_id = None
+    try:
+        reservation = ec2.run_instances(
+            ImageId=ami_id,
+            InstanceType=args.instance_type,
+            KeyName=args.key_name,
+            MinCount=1,
+            MaxCount=1,
+            NetworkInterfaces=[{
+                "DeviceIndex": 0,
+                "SubnetId": subnet_id,
+                "Groups": [security_group_id],
+                # A public IP is how the educator's machine reaches it to run the
+                # checks over SSH. The security group restricts who that can be.
+                "AssociatePublicIpAddress": True,
+                "DeleteOnTermination": True,
+            }],
+            TagSpecifications=[{
+                "ResourceType": "instance",
+                "Tags": [
+                    {"Key": "Name", "Value": f"grading-{student}"},
+                    {"Key": "raon-cibear:kind", "Value": "grading-instance"},
+                ],
+            }],
+        )
+        instance_id = reservation["Instances"][0]["InstanceId"]
+        ec2.get_waiter("instance_running").wait(
+            InstanceIds=[instance_id], WaiterConfig={"Delay": 10, "MaxAttempts": 60}
+        )
+        described = ec2.describe_instances(InstanceIds=[instance_id])
+        host = described["Reservations"][0]["Instances"][0].get("PublicIpAddress")
+        if not host:
+            return {"error": "instance launched but received no public IP", "checks": []}
+
+        if not wait_for_ssh(host):
+            return {"error": f"SSH on {host} did not become reachable within 5 minutes",
+                    "checks": []}
+
+        return {"error": None, "checks": run_grading_checks(machine, host, username, args.key_file)}
+    except (ClientError, BotoCoreError, subprocess.TimeoutExpired) as e:
+        return {"error": str(e), "checks": []}
+    finally:
+        if instance_id:
+            try:
+                ec2.terminate_instances(InstanceIds=[instance_id])
+                ec2.get_waiter("instance_terminated").wait(
+                    InstanceIds=[instance_id], WaiterConfig={"Delay": 15, "MaxAttempts": 40}
+                )
+            except (ClientError, BotoCoreError) as e:
+                # Report loudly rather than swallow: a leaked instance costs money
+                # and the educator is the only one who can clean it up.
+                print(f"    WARNING: could not terminate {instance_id} — terminate it "
+                      f"manually. ({e})", file=sys.stderr)
+
+
+def cmd_grade(args):
+    """Grade a batch of Captured Images against a lab's declared grading_checks.
+
+    Each submission is launched as a short-lived instance in the educator's own
+    account, authenticated with the educator's own EC2 keypair rather than the
+    student's Lab Password — which is generated per-deployment and which the
+    educator has no reliable way to know. Checks run over SSH; a zero exit code
+    is a pass. See docs/adr/0014.
+
+    One submission failing does not abort the run, so a whole cohort's results
+    still arrive when a single image is broken (precedent: cmd_share_image).
+    """
+    lab = load_lab(args.lab)
+    validate_lab(lab)
+    machine = grading_target_machine(lab, args.machine)
+
+    checks = machine.get("grading_checks") or []
+    if not checks:
+        print(f"Error: machine '{machine['name']}' declares no grading_checks, so there "
+              f"is nothing to grade. Add shell commands to the lab definition — each one "
+              f"passes if it exits 0.", file=sys.stderr)
+        sys.exit(1)
+
+    if not os.path.exists(args.key_file):
+        print(f"Error: private key file not found: {args.key_file}", file=sys.stderr)
+        sys.exit(1)
+
+    submissions = read_submissions(args.submissions)
+    usernames = resolve_lab_usernames(lab)
+    username = usernames[machine["name"]]
+
+    region = boto3.session.Session().region_name or "us-east-1"
+    ec2 = boto3.client("ec2", region_name=region)
+    validate_key_pair(args.key_name, region)
+    subnet_id = default_subnet_id(ec2)
+
+    # Restricted to the machine running grading, not 0.0.0.0/0 — these instances
+    # boot from student-modified images and are deliberately not exposed further
+    # than the one host that has to reach them.
+    allowed_cidr = args.allowed_cidr or get_current_ip()
+    group_name = f"raon-cibear-grading-{generate_deployment_id()}"
+    print(f"Grading {len(submissions)} submission(s) of lab '{args.lab}' "
+          f"against machine '{machine['name']}' ({len(checks)} check(s))")
+    print(f"  Region: {region}   SSH allowed from: {allowed_cidr}\n")
+
+    group = ec2.create_security_group(
+        GroupName=group_name,
+        Description="Temporary SSH access for raon-cibear grading. Safe to delete.",
+    )
+    security_group_id = group["GroupId"]
+    results = []
+    try:
+        ec2.authorize_security_group_ingress(
+            GroupId=security_group_id,
+            IpPermissions=[{
+                "IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                "IpRanges": [{"CidrIp": allowed_cidr, "Description": "grading host"}],
+            }],
+        )
+        for ami_id, student in submissions:
+            print(f"  {student} ({ami_id}): launching...")
+            outcome = grade_one_submission(
+                ec2, ami_id, student, machine, username, args, subnet_id, security_group_id
+            )
+            outcome.update({"student": student, "ami_id": ami_id})
+            results.append(outcome)
+            if outcome["error"]:
+                print(f"    ERROR: {outcome['error']}", file=sys.stderr)
+            else:
+                for check in outcome["checks"]:
+                    print(f"    {'PASS' if check['passed'] else 'FAIL'}  {check['name']}")
+    finally:
+        try:
+            ec2.delete_security_group(GroupId=security_group_id)
+        except (ClientError, BotoCoreError) as e:
+            print(f"WARNING: could not delete security group {group_name} ({e}).",
+                  file=sys.stderr)
+
+    print_grading_table(results, checks)
+
+
+def print_grading_table(results, checks):
+    """Print the pass/fail table across every submission in the run."""
+    labels = [check_name(c, i) for i, c in enumerate(checks)]
+    student_width = max([len("Student")] + [len(r["student"]) for r in results])
+    header = "  " + "Student".ljust(student_width) + "  " + "  ".join(labels) + "   Result"
+    print("\n" + header)
+    print("  " + "-" * (len(header) - 2))
+
+    for r in results:
+        if r["error"]:
+            cells = ["  ?  ".center(len(label)) for label in labels]
+            verdict = "ERROR"
+        else:
+            cells = [
+                ("PASS" if c["passed"] else "FAIL").center(len(label))
+                for c, label in zip(r["checks"], labels)
+            ]
+            verdict = "PASS" if all(c["passed"] for c in r["checks"]) else "FAIL"
+        print("  " + r["student"].ljust(student_width) + "  " + "  ".join(cells) + f"   {verdict}")
+
+    passed = sum(1 for r in results if not r["error"] and all(c["passed"] for c in r["checks"]))
+    errored = sum(1 for r in results if r["error"])
+    print(f"\n  {passed} of {len(results)} submission(s) passed every check.")
+    if errored:
+        print(f"  {errored} could not be graded — see the errors above.", file=sys.stderr)
+
+
+def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, lab_password=None, deployment_id=None):
     """Format and print deployment outputs: gateway IP, Guacamole URL, machine list,
     and WireGuard client config.
 
@@ -1134,8 +1916,13 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
     # sensitive values, unlike plain "terraform output").
     if lab_password is None:
         lab_password = outputs.get("lab_password", {}).get("value", "n/a")
+    # Same treatment as lab_password — on status this comes back from Terraform
+    # state, so the config filename stays stable across sessions.
+    if deployment_id is None:
+        deployment_id = outputs.get("deployment_id", {}).get("value") or "unknown"
 
     print(f"  Gateway:       {gateway_ip}")
+    print(f"  Deployment ID: {deployment_id}")
     print(f"  Guacamole:     {guacamole_url}  (student / {lab_password})")
     print(f"  Lab password:  {lab_password}  (also used for SSH, VNC, and RDP logins)")
     print("  Note: gateway may take 3-5 minutes to finish initialising")
@@ -1149,8 +1936,8 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
         if m.get("public_ip"):
             print(f"    Public IP:   {m['public_ip']}")
         if m.get("os_family") == "windows":
-            print("    Note: Windows RDP is non-functional — machine-userdata.sh.tpl is bash-only")
-            print("    and cannot deliver the Lab Password to a Windows instance yet.")
+            print("    Note: Windows takes longer than Linux to finish first boot — the")
+            print("    Guacamole RDP connection may refuse for several minutes after deploy.")
         print()
 
     for name in skipped:
@@ -1183,13 +1970,17 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
                 "",
             ])
 
+    conf_name = None
     if wg_config:
-        # Always write to "lab-gw.conf" — Linux interface names are limited to 15
-        # characters, and lab names can exceed that limit.
-        conf_path = os.path.join(os.path.dirname(__file__), "lab-gw.conf")
+        # Named after the Deployment ID rather than a fixed "lab-gw.conf", so a
+        # redeploy (or a second lab) doesn't silently overwrite the tunnel the
+        # student already imported. See docs/adr/0016 and
+        # wireguard_config_filename() for why the lab name is left out.
+        conf_name = wireguard_config_filename(deployment_id)
+        conf_path = os.path.join(os.path.dirname(__file__), conf_name)
         with open(conf_path, "w") as f:
             f.write(wg_config)
-        print("  WireGuard config written to: lab-gw.conf")
+        print(f"  WireGuard config written to: {conf_name}")
         print("  Import it into the WireGuard app to connect to the lab network.")
         print()
 
@@ -1200,16 +1991,19 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
     # callers that can't read stdout — e.g. a CI job's artifact upload step —
     # have a machine-readable way to get the same information.
     summary = {
+        "deployment_id": deployment_id,
+        "lab_name": get_current_lab(),
         "gateway_ip": gateway_ip,
         "guacamole_url": guacamole_url,
         "lab_password": lab_password,
         "ssh_key_name": key_name,
         "machines": machines,
         "skipped_machines": skipped,
-        "wireguard_config_file": "lab-gw.conf" if wg_config else None,
+        # The filename is no longer a constant, so consumers (the deployer app,
+        # a CI artifact step) must read it from here rather than hardcode it.
+        "wireguard_config_file": conf_name,
     }
-    summary_path = os.path.join(os.path.dirname(__file__), "deploy-summary.json")
-    with open(summary_path, "w") as f:
+    with open(SUMMARY_FILE, "w") as f:
         json.dump(summary, f, indent=2)
 
 
@@ -1228,12 +2022,16 @@ def main():
         description="Deploy and manage security lab environments on AWS.",
         epilog=(
             "Examples:\n"
+            "  python cli.py new-lab forensics\n"
             "  python cli.py deploy --lab webapp-pentest\n"
             "  python cli.py deploy --lab pivoting --allowed-cidrs 203.0.113.5/32\n"
             "  python cli.py build --image lab-web\n"
             "  python cli.py share-image --all --accounts cohort.txt\n"
             "  python cli.py share-image --image lab-web --account-id 123456789012\n"
             "  python cli.py status\n"
+            "  python cli.py capture --lab pivoting\n"
+            "  python cli.py grade --lab pivoting --all --submissions submissions.txt \\\n"
+            "      --key-name grading-key --key-file ~/grading-key.pem\n"
             "  python cli.py destroy\n"
             "\n"
             "Lab definitions live in the labs/ directory as YAML files.\n"
@@ -1243,6 +2041,38 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    new_lab_parser = subparsers.add_parser(
+        "new-lab",
+        help="Scaffold a new lab repo from the generic template",
+        description=(
+            "Scaffold a new Lab Repo on disk: one lab definition seeded from\n"
+            "lab-generic.yaml, plus the thin deploy/capture/destroy workflows that call\n"
+            "this engine's reusable ones.\n"
+            "\n"
+            "Creates the directory raon-cibear-lab-<NAME> next to this repo (override\n"
+            "with --path) and runs 'git init' in it. Nothing is committed, and nothing\n"
+            "is created on GitHub — pushing is a deliberate step you take yourself.\n"
+            "\n"
+            "From then on the lab is edited in its own repo. There is no central copy\n"
+            "of it here to keep in sync."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    new_lab_parser.add_argument(
+        "name",
+        metavar="NAME",
+        help=(
+            "Lab name, lowercase letters/digits/hyphens — e.g. 'pivoting'. No '-lab' "
+            "suffix: the repo is raon-cibear-lab-<NAME> and the marker lives there."
+        ),
+    )
+    new_lab_parser.add_argument(
+        "--path",
+        metavar="DIR",
+        help="Parent directory to create the lab repo in. Defaults to this repo's parent.",
+    )
+    new_lab_parser.set_defaults(func=cmd_new_lab)
 
     build_parser = subparsers.add_parser(
         "build",
@@ -1342,7 +2172,7 @@ def main():
             "  2. Create an S3 bucket for Terraform state (if it doesn't exist)\n"
             "  3. Provision a VPC, gateway EC2 instance (WireGuard + Guacamole),\n"
             "     and one EC2 instance per enabled machine in the lab definition\n"
-            "  4. Write a WireGuard client config file (lab-gw.conf) for VPN access\n"
+            "  4. Write a WireGuard client config file (lab-<deployment-id>.conf) for VPN access\n"
             "\n"
             "The gateway may take 3-5 minutes to finish initialising after Terraform completes."
         ),
@@ -1378,6 +2208,107 @@ def main():
     )
     status_parser.set_defaults(func=cmd_status)
 
+    capture_parser = subparsers.add_parser(
+        "capture",
+        help="Capture machines into AMIs and share them for grading",
+        description=(
+            "Capture each machine marked 'capturable: true' in the lab definition into a\n"
+            "one-off AMI, and share it with the grading account named in that same\n"
+            "definition.\n"
+            "\n"
+            "This is how a student submits work: the AMI is a snapshot of their own\n"
+            "machine's disk state, shared once to the educator's account. It is not added\n"
+            "to image-registry.yaml — a submission is not a reusable lab image.\n"
+            "\n"
+            "Separate from destroy on purpose: a checkpoint can be captured mid-exercise\n"
+            "without tearing the lab down. Captured images survive a later destroy.\n"
+            "\n"
+            "The lab must currently be deployed — instance IDs come from Terraform state.\n"
+            "One machine failing does not stop the others."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    capture_parser.add_argument(
+        "--lab",
+        metavar="NAME",
+        help="Lab name. Defaults to the currently deployed lab; required in CI, where "
+             "a fresh checkout has no record of one.",
+    )
+    capture_parser.add_argument(
+        "--no-reboot",
+        action="store_true",
+        help=(
+            "Do not reboot the instance before snapshotting it. Faster and "
+            "non-disruptive, but the filesystem may be captured mid-write — AWS cannot "
+            "guarantee consistency without the reboot."
+        ),
+    )
+    capture_parser.set_defaults(func=cmd_capture)
+
+    grade_parser = subparsers.add_parser(
+        "grade",
+        help="Run a lab's grading checks against submitted AMIs",
+        description=(
+            "Grade a batch of captured images against the grading_checks declared on a\n"
+            "lab's capturable machine.\n"
+            "\n"
+            "Each submission is launched as a temporary instance in your own account,\n"
+            "authenticated with your own EC2 keypair — not the student's Lab Password,\n"
+            "which is generated per-deployment and which you have no way to know. Each\n"
+            "check is a shell command run over SSH; exit code 0 is a pass. Every instance\n"
+            "is terminated once its checks have run.\n"
+            "\n"
+            "  python cli.py grade --lab pivoting --all \\\n"
+            "      --submissions submissions.txt --key-name grading-key --key-file ~/grading-key.pem\n"
+            "\n"
+            "The submissions file is one '<ami-id> <student identifier>' per line, '#' for\n"
+            "comments. Keep it out of version control — it identifies individual students.\n"
+            "\n"
+            "One submission failing is reported and skipped, not fatal to the run."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    grade_parser.add_argument(
+        "--lab", required=True, metavar="NAME",
+        help="Lab name — must match a file in labs/<NAME>.yaml",
+    )
+    grade_parser.add_argument(
+        "--all", action="store_true",
+        help=(
+            "Grade every submission in the submissions file. Currently the only mode: "
+            "accepted so the batch intent is explicit at the call site."
+        ),
+    )
+    grade_parser.add_argument(
+        "--submissions", default="submissions.txt", metavar="FILE",
+        help="Submissions file (default: submissions.txt).",
+    )
+    grade_parser.add_argument(
+        "--key-name", required=True, metavar="NAME",
+        help="Name of an EC2 key pair in your account, used to launch each graded instance.",
+    )
+    grade_parser.add_argument(
+        "--key-file", required=True, metavar="PATH",
+        help="Path to the matching private key (.pem) for SSH.",
+    )
+    grade_parser.add_argument(
+        "--machine", metavar="NAME",
+        help=(
+            "Which capturable machine's grading_checks to run. Only needed when a lab "
+            "marks more than one machine capturable, since a submitted AMI does not say "
+            "which one it came from."
+        ),
+    )
+    grade_parser.add_argument(
+        "--instance-type", default="t3.micro", metavar="TYPE",
+        help="Instance type for graded instances (default: t3.micro).",
+    )
+    grade_parser.add_argument(
+        "--allowed-cidr", metavar="CIDR",
+        help="CIDR allowed to SSH to graded instances. Defaults to your current public IP.",
+    )
+    grade_parser.set_defaults(func=cmd_grade)
+
     destroy_parser = subparsers.add_parser(
         "destroy",
         help="Tear down the deployed lab",
@@ -1386,7 +2317,10 @@ def main():
             "VPC, subnets, security groups, and the internet gateway.\n"
             "\n"
             "The S3 state bucket is NOT deleted (it may be reused by future deployments).\n"
-            "The local WireGuard config file (lab-gw.conf) is NOT deleted."
+            "This deploy's WireGuard config file and deploy-summary.json ARE deleted — the\n"
+            "tunnel they describe no longer exists once the gateway is gone.\n"
+            "Captured Images are NOT deleted: capture is a separate action from destroy\n"
+            "and a submitted image must outlive the lab it came from."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

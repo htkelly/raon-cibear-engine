@@ -1,0 +1,87 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# The seed Lab Definition. `cli.py new-lab <name>` copies this into a new Lab
+# Repo, substituting the lab's name — from then on the educator edits that
+# repo's copy, and this file is never consulted again. There is deliberately no
+# central labs/ directory holding every lab: one lab, one repo.
+# See docs/adr/0017.
+#
+# The three machines below (an attacker desktop, a Linux target, a Windows
+# target) are a starting point analogous to Ludus's default configuration, not
+# a lab in themselves. Expect to delete what a given exercise doesn't need.
+#
+# Every field is documented in the engine repo's README. The comments here are
+# about what to *change*, not what each field means.
+
+name: __LAB_NAME__
+description: >
+  TODO: describe what this lab is for. This text is printed by
+  "cli.py deploy" and shown to the student, so write it for them.
+
+# The gateway runs WireGuard and Guacamole, and is configured entirely at boot,
+# so it needs no custom image. There is rarely any reason to change this.
+gateway:
+  base_os: ubuntu-22.04
+  instance_type: t3.micro
+
+# The private subnet has no route to the internet — machines in it are reachable
+# only through the gateway. Put anything deliberately vulnerable there.
+network:
+  vpc_cidr: 10.0.0.0/16
+  public_subnet_cidr: 10.0.1.0/24
+  private_subnet_cidr: 10.0.2.0/24
+
+# Capture-and-share and grading are both off until configured. To turn them on:
+#   1. uncomment grading_account_id below and set it to the educator's account
+#   2. set capturable: true on the one machine whose disk state is the student's
+#      submitted work (usually the attacker desktop, not the targets)
+#   3. add grading_checks to that same machine
+# Marking a machine capturable without a grading_account_id is rejected at
+# deploy time — a submission with nowhere to go is the failure that field
+# exists to prevent. See docs/adr/0012 and docs/adr/0014.
+#
+# grading_account_id: "012345678901"   # quoted, or a leading zero is lost
+
+machines:
+  # The desktop the student works from, reached through Guacamole in the
+  # browser. In the private subnet so it has no direct internet access.
+  - name: attacker
+    enabled: true
+    image: lab-attacker
+    instance_type: t3.micro
+    subnet: private
+    open_ports: [22, 5901]          # SSH, and VNC for the XFCE desktop
+    os_family: linux
+    guac_protocol: vnc
+    # This is the machine whose state a student would submit, so it is where
+    # capture and grading belong once enabled.
+    capturable: false
+    # grading_checks:
+    #   - name: flag captured
+    #     command: test -f /home/ubuntu/flag.txt
+    #   - grep -q 'done' /home/ubuntu/notes.txt
+
+  # A Linux target. Swap `image:` for a purpose-built one, or keep the stock
+  # base OS if the exercise configures the machine itself.
+  - name: linux-target
+    enabled: true
+    base_os: ubuntu-22.04
+    instance_type: t3.micro
+    subnet: private
+    open_ports: [22]
+    os_family: linux
+    guac_protocol: ssh
+
+  # A Windows target. Disabled by default because it costs materially more to
+  # run than the Linux machines: Windows instances carry a licence component,
+  # and Windows Server 2022 Full needs t3.small — t3.micro's 1GiB makes an RDP
+  # desktop unusable. Functional when enabled; see docs/adr/0019.
+  - name: windows-target
+    enabled: false
+    base_os: windows-2022
+    instance_type: t3.small
+    subnet: private
+    open_ports: [3389, 445]         # RDP and SMB
+    os_family: windows
+    guac_protocol: rdp

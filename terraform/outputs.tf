@@ -20,9 +20,15 @@ output "lab_password" {
   value = var.lab.lab_password
 }
 
+output "deployment_id" {
+  # Not sensitive — it identifies a deploy, it doesn't authenticate anything.
+  # cli.py uses it to name the WireGuard config file and Captured Images.
+  value = var.lab.deployment_id
+}
+
 output "wireguard_client_config" {
   sensitive = true
-  # Full WireGuard client config, written to <lab>.conf by cli.py.
+  # Full WireGuard client config, written to lab-<deployment-id>.conf by cli.py.
   # AllowedIPs routes only the VPC CIDR over the tunnel so the student's
   # normal internet traffic is not affected.
   # PersistentKeepalive keeps the UDP session alive through NAT.

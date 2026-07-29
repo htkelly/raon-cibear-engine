@@ -1,0 +1,21 @@
+name: Deploy Lab
+
+# Thin wrapper — the actual deploy logic lives in the reusable workflow in
+# raon-cibear-engine. This repo only needs to say which lab it is.
+on:
+  workflow_dispatch:
+    inputs:
+      allowed_cidrs:
+        description: >
+          CIDR(s) allowed to reach the gateway (your own public IP, e.g.
+          203.0.113.5/32 — space-separate multiple).
+        required: true
+        type: string
+
+jobs:
+  deploy:
+    uses: htkelly/raon-cibear-engine/.github/workflows/deploy.yml@main
+    with:
+      lab: __LAB_NAME__
+      allowed_cidrs: ${{ inputs.allowed_cidrs }}
+    secrets: inherit

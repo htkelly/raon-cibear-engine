@@ -35,14 +35,24 @@ debian-12:
   # sda1 — confirmed against the Debian wiki, not assumed from the Ubuntu entry.
   root_device_name: /dev/xvda
 
-# Windows is not yet supported end-to-end. The build side would work from an
-# entry like the one below, but two deploy-side gaps must be closed first:
-# terraform/machine-userdata.sh.tpl is bash-only and cannot deliver the Lab
-# Password to a Windows instance, and the Guacamole RDP connection block has
-# no credential wiring. See docs/adr/0009.
+# Windows Server 2022, for a single standalone Windows machine. Enabled now
+# that the deploy-side gaps are closed: terraform/machine-userdata.ps1.tpl
+# delivers the Lab Password via PowerShell, and the Guacamole RDP connection
+# block passes credentials. See docs/adr/0019.
 #
-# windows-2022:
-#   owner: "801119661308"        # Amazon's Windows AMI account
-#   filter: "Windows_Server-2022-English-Full-Base-*"
-#   communicator: winrm
-#   username: Administrator
+# A domain controller is deliberately not supported yet — that needs AD DS
+# promotion, boot ordering, and VPC DNS changes, none of which this entry
+# implies. See docs/adr/0019 for why "not yet" rather than "rejected".
+#
+# Nothing has been *built* on this base OS yet: no image manifest in images/
+# names it, and the Packer side (communicator: winrm) is therefore untested.
+# Deploying a stock Windows machine from a lab definition needs no build.
+windows-2022:
+  # 801119661308 is Amazon's own account for Windows AMIs.
+  owner: "801119661308"
+  filter: "Windows_Server-2022-English-Full-Base-*"
+  communicator: winrm
+  username: Administrator
+  # Amazon's Windows AMIs register /dev/sda1 as the root device, matching
+  # Canonical's Ubuntu entry above rather than Debian's xvda.
+  root_device_name: /dev/sda1

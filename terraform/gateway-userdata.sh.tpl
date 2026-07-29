@@ -105,6 +105,13 @@ cat > /etc/guacamole/user-mapping.xml << 'XMLEOF'
       <param name="port">3389</param>
       <param name="security">any</param>
       <param name="ignore-cert">true</param>
+      <!-- Credentials, so the RDP session logs straight in rather than
+           presenting a Windows login prompt the student would have to fill in
+           again. machine-userdata.ps1.tpl is what puts this password on the
+           machine, and disables Network Level Authentication so that this
+           plain-RDP handshake is accepted. See docs/adr/0019. -->
+      <param name="username">${machine.username}</param>
+      <param name="password">${lab_password}</param>
     </connection>
 %{ endif ~}
 %{ endfor ~}

@@ -17,6 +17,12 @@ variable "lab" {
     # Generated fresh per deploy by cli.py — shared secret for OS login (SSH),
     # VNC, RDP, and the Guacamole web login across every machine in the lab.
     lab_password = string
+    # Short random code identifying this specific deploy, generated per deploy
+    # alongside lab_password. Terraform doesn't act on it — it is carried through
+    # purely so it becomes an output, letting "cli.py status" recover the
+    # WireGuard config filename for a deploy from an earlier session.
+    # See docs/adr/0016.
+    deployment_id = string
 
     # CIDRs allowed to reach the gateway (WireGuard port 51820/udp,
     # Guacamole port 8080/tcp, SSH port 22/tcp). cli.py defaults this to
@@ -25,7 +31,7 @@ variable "lab" {
 
     # WireGuard keypairs generated fresh on each deploy by cli.py.
     # The server keypair is embedded in the gateway user_data script.
-    # The client keypair is written into the <lab>.conf file for the student's
+    # The client keypair is written into the lab-<id>.conf file for the student's
     # WireGuard app. Fresh keys per deploy prevent key reuse across sessions.
     wireguard_server_private_key = string
     wireguard_server_public_key  = string

@@ -90,7 +90,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wireguard-config
-          path: engine/lab-gw.conf
+          # Glob, not a fixed name: the config is written as
+          # lab-<deployment-id>.conf so each deploy gets a distinct tunnel name
+          # (docs/adr/0016). Consumers read the actual filename out of
+          # deploy-summary.json's wireguard_config_file field.
+          path: engine/lab-*.conf
           if-no-files-found: ignore
 
       - name: Upload deploy summary

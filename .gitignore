@@ -30,11 +30,23 @@ packer/manifest.json
 # Generated fresh from an image manifest on every build, then deleted.
 packer/ansible/.build-playbook.yml
 
-# WireGuard client config — contains a private key, never commit
-lab-gw.conf
+# WireGuard client configs — contain a private key, never commit. Named
+# lab-<deployment-id>.conf, one per deploy (docs/adr/0016), so this has to be a
+# pattern rather than the old fixed lab-gw.conf name.
+lab-*.conf
 
 # Structured deploy summary — regenerated each deploy, contains the Lab Password
 deploy-summary.json
+
+# Which Captured Images the last capture produced, and the account they were
+# shared with. Regenerated per capture, not source. See docs/adr/0012.
+capture-summary.json
+
+# Grading submissions list: student identifiers paired with their submitted AMI
+# IDs. Never commit — it identifies individual students, same reasoning as
+# cohort.txt above. See docs/adr/0014 (in the hub repo).
+submissions.txt
+submissions-*.txt
 
 # Staged in by deploy.yml/destroy.yml from the calling lab repo — not source here
 labs/

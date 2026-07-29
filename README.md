@@ -27,7 +27,20 @@ Lab images are **private to the account that built them**. Deploying from any ot
 
 ## Usage
 
-This repo is not deployed from directly — a lab's own repo (e.g. `raon-cibear-lab-pivoting`) carries a thin GitHub Actions workflow that calls into this repo's reusable `deploy.yml`/`destroy.yml`. The commands below are for the educator working locally: building images, sharing them, and scaffolding new labs.
+This repo is not deployed from directly — a lab's own repo (e.g. `raon-cibear-lab-pivoting`) carries a thin GitHub Actions workflow that calls into this repo's reusable `deploy.yml`/`capture.yml`/`destroy.yml`. The commands below are for the educator working locally: scaffolding new labs, building images, sharing them, and grading what comes back.
+
+### Scaffold a new lab
+
+```bash
+python cli.py new-lab forensics          # creates ../raon-cibear-lab-forensics
+python cli.py new-lab forensics --path ~/work
+```
+
+Creates a complete, independent lab repo on disk from `lab-generic.yaml` and `lab-template/`: one lab definition plus the thin deploy/capture/destroy workflows. It runs `git init` but makes no commit, and **does not touch GitHub** — pushing and marking the repo as a template are deliberate steps you take yourself.
+
+From then on the lab is edited in its own repo. There is no central copy of it here to keep in sync.
+
+The lab's name carries no `-lab` suffix — the lab is `forensics`, the repo is `raon-cibear-lab-forensics`.
 
 ### Build lab images
 
@@ -51,6 +64,29 @@ Copy `cohort.txt.example` to `cohort.txt` and fill in student account IDs. `coho
 
 The same command works in reverse for a student sharing a completed image back to an educator for grading.
 
+### Grading submitted images
+
+A student submits work by pressing **Capture & share** in the deployer app, which runs this repo's reusable `capture.yml`. That turns each machine marked `capturable: true` into a one-off AMI and shares it with the lab's `grading_account_id`. Captured images are deliberately *not* added to `image-registry.yaml` — a submission is not a reusable lab image — and they survive a later `destroy`.
+
+To grade a batch of them:
+
+```bash
+python cli.py grade --lab pivoting --all \
+    --submissions submissions.txt \
+    --key-name grading-key --key-file ~/grading-key.pem
+```
+
+Each submission is launched as a temporary instance in your own account, each `grading_checks` command is run over SSH, and exit code 0 is a pass. Every instance is terminated once its checks have run, and one broken submission is reported and skipped rather than aborting the batch.
+
+Authentication uses **your own EC2 keypair**, not the student's Lab Password — that is generated per-deployment and you have no reliable way to know it.
+
+`submissions.txt` is one `<ami-id> <student identifier>` per line, `#` for comments. It is gitignored: it identifies individual students.
+
+```
+ami-0123456789abcdef0   s1234567
+ami-0fedcba9876543210   s7654321   # resit
+```
+
 ## Lab definition format
 
 A lab definition is a YAML file describing a gateway, a network, and a list of machines — it lives in a lab's own repo, at `labs/<lab-name>.yaml`, not in this repo. Each machine names its image in exactly one of three ways:
@@ -61,7 +97,36 @@ A lab definition is a YAML file describing a gateway, a network, and a list of m
 | `base_os` | A stock vendor image from `images/base-os.yaml`, resolved at deploy time |
 | `ami_id`  | A literal AMI ID — an escape hatch                                       |
 
-Other per-machine fields: `name`, `enabled`, `instance_type`, `subnet` (`public` or `private`), `open_ports`, `os_family`, and `guac_protocol` (`ssh`, `vnc`, or `rdp`).
+Other per-machine fields: `name`, `enabled`, `instance_type`, `subnet` (`public` or `private`), `open_ports`, `os_family` (`linux` or `windows`), and `guac_protocol` (`ssh`, `vnc`, or `rdp`).
+
+Two optional per-machine fields drive capture and grading, plus one optional top-level field:
+
+| Field | Where | Description |
+|---|---|---|
+| `grading_account_id` | top level | The educator's 12-digit AWS account, quoted. Where captured images are shared. |
+| `capturable` | per machine | Marks the machine whose disk state is the student's submitted work. |
+| `grading_checks` | per machine | Shell commands run over SSH when grading; exit 0 is a pass. |
+
+```yaml
+grading_account_id: "012345678901"   # quote it, or a leading zero is lost
+
+machines:
+  - name: attacker
+    # ...
+    capturable: true
+    grading_checks:
+      - test -f /home/ubuntu/flag.txt              # bare command
+      - name: dvwa reached                          # or a named form
+        command: grep -q 'dvwa' /home/ubuntu/notes.txt
+```
+
+Marking a machine `capturable` without a `grading_account_id` is rejected at deploy time: a submission with nowhere to go is exactly the failure that field exists to prevent.
+
+### Windows machines
+
+A single standalone Windows machine works (`base_os: windows-2022`, `os_family: windows`, `guac_protocol: rdp`). Its Lab Password is delivered by `terraform/machine-userdata.ps1.tpl`, and Guacamole's RDP connection is given credentials so the session logs straight in.
+
+Two things to know: Windows Server 2022 needs `t3.small` (on `t3.micro`'s 1GiB an RDP desktop is unusable), and Windows instances carry a licence cost the Linux machines don't — which is why the Windows machine in `lab-generic.yaml` ships `enabled: false`. A domain controller is not supported yet.
 
 ```yaml
 name: webapp-pentest
@@ -118,4 +183,6 @@ roles:
 
 Each lab definition is resolved by `cli.py` into a single structured Terraform variable — Terraform only ever sees resolved AMI IDs, never image names. Terraform provisions a VPC with public and private subnets, a gateway EC2 instance running WireGuard and Guacamole, and one EC2 instance per enabled machine. Terraform state is stored in an S3 bucket named after the AWS account, with one state file per lab so multiple lab definitions can coexist.
 
-`deploy.yml` and `destroy.yml` in `.github/workflows/` are **reusable workflows**: a lab repo's own thin workflow checks them out via `uses:` and passes its lab name and AWS credentials through. Because `cli.py` resolves `labs/` relative to its own location, the reusable workflow stages the calling repo's lab YAML into this repo's `labs/` directory at runtime rather than teaching `cli.py` a second path convention.
+`deploy.yml`, `capture.yml`, and `destroy.yml` in `.github/workflows/` are **reusable workflows**: a lab repo's own thin workflow checks them out via `uses:` and passes its lab name and AWS credentials through. Because `cli.py` resolves `labs/` relative to its own location, each reusable workflow stages the calling repo's lab YAML into this repo's `labs/` directory at runtime rather than teaching `cli.py` a second path convention.
+
+Every deploy is given a **Deployment ID** — a short random code identifying that specific run, distinct from the lab name, which only says which definition was used. It names the WireGuard config (`lab-<deployment-id>.conf`, so a redeploy no longer collides with the tunnel already imported into a student's WireGuard client) and names captured images after the deployment they came from. It is reported in `deploy-summary.json` and by `cli.py status`.

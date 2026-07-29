@@ -1,0 +1,16 @@
+name: Capture and Share
+
+# Thin wrapper — see deploy.yml. Turns this lab's capturable machine(s) into
+# AMIs and shares them with the educator's grading account for marking.
+#
+# Separate from destroy on purpose: capturing a checkpoint mid-exercise should
+# not require tearing the lab down. See the engine repo's docs/adr/0012.
+on:
+  workflow_dispatch:
+
+jobs:
+  capture:
+    uses: htkelly/raon-cibear-engine/.github/workflows/capture.yml@main
+    with:
+      lab: __LAB_NAME__
+    secrets: inherit

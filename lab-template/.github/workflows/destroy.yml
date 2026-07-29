@@ -1,0 +1,13 @@
+name: Destroy Lab
+
+# Thin wrapper — see deploy.yml. The reusable workflow in raon-cibear-engine
+# does the work; this repo only names the lab.
+on:
+  workflow_dispatch:
+
+jobs:
+  destroy:
+    uses: htkelly/raon-cibear-engine/.github/workflows/destroy.yml@main
+    with:
+      lab: __LAB_NAME__
+    secrets: inherit

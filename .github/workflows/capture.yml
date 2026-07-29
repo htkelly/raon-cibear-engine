@@ -1,0 +1,81 @@
+name: Capture and Share
+
+# Reusable workflow, called by a thin capture.yml in each lab repo. Same
+# two-checkout-plus-stage approach as deploy.yml/destroy.yml, same reasoning.
+#
+# Runs here rather than as a local `cli.py capture` on the student's machine
+# because their AWS credentials are already present as repo secrets from the
+# deploy — requiring a local AWS CLI setup just for capture would reintroduce
+# the local-tooling burden the rest of the self-service flow removed.
+# See docs/adr/0012.
+on:
+  workflow_call:
+    inputs:
+      lab:
+        description: "Lab name (must match <lab>.yaml in the calling repo's labs/ directory)"
+        required: true
+        type: string
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+      AWS_SESSION_TOKEN:
+        required: true
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    # Creating an AMI includes waiting for the snapshot to finish, which is
+    # slower than a deploy and scales with disk size. The default 6-hour limit
+    # is far more than needed; this fails in a recognisable way instead.
+    timeout-minutes: 60
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_DEFAULT_REGION: us-east-1
+      # See deploy.yml — env var indirection avoids interpolating untrusted
+      # workflow_dispatch input directly into the run: step.
+      LAB_NAME: ${{ inputs.lab }}
+    steps:
+      - name: Check out the calling lab repo
+        uses: actions/checkout@v4
+        with:
+          path: lab-repo
+
+      - name: Check out raon-cibear-engine
+        uses: actions/checkout@v4
+        with:
+          repository: htkelly/raon-cibear-engine
+          path: engine
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install -r engine/requirements.txt
+
+      # Capture reads instance IDs out of Terraform state, so Terraform has to
+      # be present even though nothing is applied here.
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Stage the lab definition
+        run: |
+          mkdir -p engine/labs
+          cp "lab-repo/labs/${LAB_NAME}.yaml" "engine/labs/${LAB_NAME}.yaml"
+
+      - name: Capture and share
+        working-directory: engine
+        run: python cli.py capture --lab "$LAB_NAME"
+
+      - name: Upload capture summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capture-summary
+          path: engine/capture-summary.json
+          if-no-files-found: ignore

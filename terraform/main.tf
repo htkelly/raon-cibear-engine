@@ -270,10 +270,19 @@ resource "aws_instance" "machine" {
   vpc_security_group_ids = [aws_security_group.machine[each.key].id]
   key_name               = var.lab.ssh_key_name
 
-  user_data = templatefile("${path.module}/machine-userdata.sh.tpl", {
-    lab_password  = var.lab.lab_password
-    username      = each.value.username
-    guac_protocol = each.value.guac_protocol
+  # Windows and Linux need entirely different boot scripts for the same job
+  # (deliver the Lab Password to the login user), so the os_family declared in
+  # the lab YAML selects between them. The Windows template is a <powershell>
+  # block; the Linux one is a shebang script cloud-init runs. See docs/adr/0019.
+  user_data = each.value.os_family == "windows" ? templatefile(
+    "${path.module}/machine-userdata.ps1.tpl", {
+      lab_password = var.lab.lab_password
+      username     = each.value.username
+    }) : templatefile(
+    "${path.module}/machine-userdata.sh.tpl", {
+      lab_password  = var.lab.lab_password
+      username      = each.value.username
+      guac_protocol = each.value.guac_protocol
   })
 
   # Ensures password and VNC setup re-runs if the password or protocol changes.
