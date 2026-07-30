@@ -1,32 +1,25 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# Image manifest: a forensics counterpart to the attacker images, built around
-# SANS's SIFT Workstation toolkit. Ubuntu because SIFT targets 22.04/20.04
-# specifically.
-#
-# Sizing note: SIFT's published minimum is 4GB RAM for actual use, so a machine
-# using this image should set instance_type in the lab YAML — the default
-# t3.micro has 1GiB.
+# Image manifest: a forensics counterpart to the attacker images. Carries a
+# baseline set of forensic tools installed directly via apt/pip (see
+# forensic-tools role) rather than a full forensics distro like SANS SIFT —
+# SIFT's own installer needs 4GiB+ of RAM and pulls in far more than this
+# lab's exercise needs.
 #
 # Build with:  python cli.py build --image lab-investigator
 
 description: >
   Investigator desktop: Ubuntu 22.04 with an XFCE desktop delivered over VNC
-  and SANS's SIFT Workstation toolkit for digital forensics and incident
-  response, installed via Cast.
+  and a baseline set of digital forensics and incident response tools.
 
 base_os: ubuntu-22.04
 
-# The build instance only. On t3.micro's 1GiB, "cast install sift" lost its
-# SSH connection mid-install, most likely to the OOM killer.
-instance_type: t3.medium
-
 # An estimate rather than a measured figure. Every machine deployed from this
-# image inherits the size, so it is set with headroom rather than minimally.
-root_volume_size_gb: 40
+# image inherits the size.
+root_volume_size_gb: 20
 
 roles:
   - base
   - xfce-desktop
-  - sift-tools
+  - forensic-tools

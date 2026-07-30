@@ -1,0 +1,38 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Baseline digital forensics toolset, installed directly via apt/pip rather
+# than a full forensics distro (SANS SIFT, via Cast/Salt, previously lived
+# here). SIFT's own install pulls in far more than this lab's exercise needs
+# and its published minimum is 4GiB of RAM to install without the installer's
+# SSH session getting OOM-killed. This role's packages install comfortably on
+# a free-tier t3.micro (1GiB).
+#
+# Covers disk forensics (sleuthkit), file carving/recovery (foremost,
+# testdisk), file/metadata analysis (binwalk, exiftool), pattern matching
+# (yara), hashing (hashdeep), forensic disk image formats (ewf-tools), memory
+# forensics (volatility3), and timeline analysis (plaso/log2timeline).
+
+---
+- name: Install forensic tools available via apt
+  ansible.builtin.apt:
+    name:
+      - sleuthkit
+      - testdisk
+      - foremost
+      - binwalk
+      - yara
+      - libimage-exiftool-perl
+      - hashdeep
+      - ewf-tools
+      - python3
+      - python3-pip
+    state: present
+
+# Not packaged for Ubuntu 22.04; installed from PyPI instead.
+- name: Install volatility3 and plaso via pip
+  ansible.builtin.pip:
+    name:
+      - volatility3
+      - plaso
+    executable: pip3

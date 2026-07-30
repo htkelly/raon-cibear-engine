@@ -206,7 +206,7 @@ These are the reusable components a lab is composed from. **Composing them is a 
 | `dvwa` | Damn Vulnerable Web Application, pre-initialised. Needs `lamp` | — |
 | `pentest-tools` | Offensive toolset (Metasploit, nmap, sqlmap, ZAP, …) | — |
 | `parrot-tools` | ParrotOS's own toolset from their APT repo. Debian only | — |
-| `sift-tools` | SANS SIFT Workstation, for forensics | — |
+| `forensic-tools` | Baseline forensics toolset (sleuthkit, volatility3, plaso, …) | — |
 | `flag` | Drops a marker file for `grading_checks` to test | path, content, owner, mode |
 | `vulnerable-ssh` | A guessable SSH account, optionally with sudo or a planted key | user, password, sudo, key |
 | `weak-smb-share` | Unauthenticated Samba share with planted files | share name, path, files |
@@ -257,7 +257,7 @@ Three labs ship as worked examples, deliberately different in kind rather than v
 | --- | --- | --- |
 | `webapp-pentest` | Flat, attacker + DVWA target | The simplest offensive lab — copy this one first |
 | `pivoting` | Public jump host → segmented internal target | `ingress_from` network segmentation; multi-hop access |
-| `incident-response` | SIFT workstation + compromised host | Defensive framing; capture-and-share and grading end to end |
+| `incident-response` | Investigator desktop + compromised host | Defensive framing; capture-and-share and grading end to end |
 
 ## How it works
 
