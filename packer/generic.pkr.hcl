@@ -72,6 +72,16 @@ variable "playbook_file" {
   description = "Path to the playbook cli.py generated from the manifest's roles list."
 }
 
+variable "manifest_output" {
+  type    = string
+  default = "manifest.json"
+  # cli.py always sets this to a PID-suffixed path so concurrent builds don't
+  # race on the same file; the default only applies to a packer build run by
+  # hand, resolved relative to this template's directory like the old
+  # hardcoded path was.
+  description = "Path Packer writes the post-build manifest (containing the AMI ID) to."
+}
+
 variable "roles_path" {
   type        = string
   description = "Directory holding the shared Ansible role library."
@@ -243,7 +253,7 @@ build {
   # Throwaway: cli.py reads the AMI ID out of it and records that in the image
   # registry, which is the durable record.
   post-processor "manifest" {
-    output     = "${path.root}/manifest.json"
+    output     = var.manifest_output
     strip_path = true
   }
 }

@@ -26,11 +26,12 @@ cohort-*.txt
 .image-sharing.json
 
 # Packer build output. The durable record of what was built is
-# image-registry.yaml, which IS committed.
-packer/manifest.json
+# image-registry.yaml, which IS committed. PID-suffixed so concurrent builds
+# don't race on the same file.
+packer/.manifest-*.json
 
 # Generated fresh from an image manifest on every build, then deleted.
-packer/ansible/.build-playbook.yml
+packer/ansible/.build-playbook-*.yml
 
 # WireGuard client configs — contain a private key, never commit. One per
 # deploy, named lab-<deployment-id>.conf, hence the pattern.

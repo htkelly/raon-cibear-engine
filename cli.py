@@ -66,8 +66,6 @@ SHARING_STATE_FILE = os.path.join(os.path.dirname(__file__), ".image-sharing.jso
 # app and CI artifact uploads.
 SUMMARY_FILE = os.path.join(os.path.dirname(__file__), "deploy-summary.json")
 CAPTURE_SUMMARY_FILE = os.path.join(os.path.dirname(__file__), "capture-summary.json")
-# Regenerated from the manifest's roles list on every build. A build artefact.
-GENERATED_PLAYBOOK = os.path.join(PACKER_DIR, "ansible", ".build-playbook.yml")
 # Stand-in for destroy, which only needs the variable populated to tear down
 # whatever is already in state.
 PLACEHOLDER_AMI = "ami-00000000000000000"
@@ -1094,7 +1092,15 @@ def cmd_build(args):
 
     registry = load_registry()
     sharing = load_sharing_state()
-    packer_manifest = os.path.join(PACKER_DIR, "manifest.json")
+    # PID-suffixed so two concurrent 'cli.py build' invocations (e.g. two
+    # images built in parallel terminals) never race on the same playbook or
+    # manifest file — a shared fixed path let one invocation's generate_playbook()
+    # overwrite the file out from under another invocation's still-running
+    # Packer build, which then silently ran the wrong image's roles.
+    generated_playbook = os.path.join(
+        PACKER_DIR, "ansible", f".build-playbook-{os.getpid()}.yml"
+    )
+    packer_manifest = os.path.join(PACKER_DIR, f".manifest-{os.getpid()}.json")
     results = {}
 
     # Packer would otherwise open the build instance's SSH or WinRM port to
@@ -1107,7 +1113,7 @@ def cmd_build(args):
         base = catalog[manifest["base_os"]]
         # The base OS's communicator decides which build path this is.
         windows = base.get("communicator", "ssh") == "winrm"
-        generate_playbook(name, manifest, GENERATED_PLAYBOOK, windows=windows)
+        generate_playbook(name, manifest, generated_playbook, windows=windows)
 
         # Clear any previous manifest, so a failed build cannot leave a stale
         # AMI ID to be misread as this build's result.
@@ -1146,7 +1152,8 @@ def cmd_build(args):
                 "-var", f"instance_type={build_instance_type}",
                 "-var", f"root_device_name={base['root_device_name']}",
                 "-var", f"root_volume_size_gb={manifest.get('root_volume_size_gb', 8)}",
-                "-var", f"playbook_file={GENERATED_PLAYBOOK}",
+                "-var", f"playbook_file={generated_playbook}",
+                "-var", f"manifest_output={packer_manifest}",
                 "-var", f"roles_path={os.path.join(PACKER_DIR, 'ansible', 'roles')}",
                 "-var", f"build_source_cidrs=[\"{build_cidr}\"]",
                 "generic.pkr.hcl",
@@ -1172,8 +1179,10 @@ def cmd_build(args):
     registry["owner_account"] = account_id
     registry["region"] = region
     save_registry(registry)
-    if os.path.exists(GENERATED_PLAYBOOK):
-        os.remove(GENERATED_PLAYBOOK)
+    if os.path.exists(generated_playbook):
+        os.remove(generated_playbook)
+    if os.path.exists(packer_manifest):
+        os.remove(packer_manifest)
 
     print("\nBuild complete. Image registry updated — no lab definitions need editing.")
     stale = []
