@@ -1,0 +1,61 @@
+<powershell>
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# EC2 user_data for a Windows *build* instance. Its only job is to make the
+# instance reachable by Packer's WinRM communicator, which Amazon's stock
+# Windows AMIs do not allow by default.
+#
+# This is a build-time bootstrap and nothing more. It is not baked into the
+# resulting image: sysprep runs as the final build step and generalises the
+# machine, so the password set here does not survive into the AMI. The
+# deploy-time counterpart, which sets the actual Lab Password on a deployed
+# machine, is terraform/machine-userdata.ps1.tpl.
+#
+# This is a Packer templatefile() template — $${...} would be substituted by
+# Packer, so PowerShell variables are written with a plain $ (Packer only
+# treats $${ and %%{ as special). Note there is no comment syntax in a Packer
+# template: these lines are literal text, which is why the sequences just
+# named are doubled.
+
+$ErrorActionPreference = "Stop"
+
+# The password Packer will authenticate with. Generated fresh per build by
+# cli.py and passed in through the environment, never written to disk in the
+# repo — see cmd_build().
+net user Administrator "${winrm_password}"
+wmic useraccount where "name='Administrator'" set PasswordExpires=FALSE
+
+# ---------------------------------------------------------------------------
+# WinRM over HTTP with Basic auth, for the lifetime of this build instance
+# only.
+#
+# This is the configuration Packer's own AWS Windows guidance uses, and it is
+# genuinely permissive: credentials cross the wire unencrypted. Three things
+# bound the exposure, and all three matter:
+#
+#   1. The instance exists for the length of one image build and is then
+#      terminated by Packer.
+#   2. The password is random per build and is destroyed by sysprep before the
+#      AMI is captured.
+#   3. Packer's temporary security group is restricted to the builder's own
+#      public IP (see build_source_cidrs in generic.pkr.hcl) rather than
+#      Packer's default of 0.0.0.0/0.
+#
+# Without (3) this would put an unencrypted, Basic-auth WinRM listener on the
+# public internet for the duration of every build, which is not a trade this
+# project should be making — see the isolation design principle in CLAUDE.md.
+# ---------------------------------------------------------------------------
+winrm quickconfig -q
+winrm set winrm/config/winrs '@{MaxMemoryPerShellMB="1024"}'
+winrm set winrm/config '@{MaxTimeoutms="7200000"}'
+winrm set winrm/config/service '@{AllowUnencrypted="true"}'
+winrm set winrm/config/service/auth '@{Basic="true"}'
+
+netsh advfirewall firewall set rule group="remote administration" new enable=yes
+netsh advfirewall firewall add rule name="WinRM-HTTP" dir=in localport=5985 protocol=TCP action=allow
+
+net stop winrm
+sc.exe config winrm start=auto
+net start winrm
+</powershell>

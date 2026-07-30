@@ -218,6 +218,7 @@ Each role's `defaults/main.yml` documents its parameters. Some notes that aren't
 
 - **Order matters.** `base` first; `lamp` before `dvwa`; `log-noise` before `incident-artifacts`, so the intrusion is layered on top of existing history rather than sitting at the end of every file.
 - **`vulnerable-ssh` and `weak-smb-share` are deliberately weak.** Every lab machine is in the private subnet, so they are never internet-facing — that isolation is what makes them safe to use at all, and it is why the subnet is not a per-machine choice.
+- **Every role above is Linux-only** (Debian-family: `apt`, `systemd`). Windows images can be built and customised — see below — but no Windows role exists yet.
 - **`flag` is the bridge to grading.** Write a flag at a known path, then test that path from `grading_checks` in the lab definition.
 - **`incident-artifacts` plants an inert payload.** It writes a marker file and exits — nothing beacons, encrypts, or damages anything. Finding the persistence mechanism is the exercise; a functional implant would teach no more.
 
@@ -228,6 +229,25 @@ Create `packer/ansible/roles/<name>/tasks/main.yml`, plus `defaults/main.yml` if
 ```bash
 cd packer/ansible && ansible-playbook --syntax-check <a playbook listing your role>
 ```
+
+### Building Windows images
+
+Windows images go through the same manifest-and-roles pipeline as Linux ones — `base_os: windows-2022` in a manifest is all that selects it. `cli.py` reads the base OS's `communicator` and switches the whole build accordingly: a separate Packer source using WinRM, a `user_data` bootstrap that opens WinRM on the build instance, a generated playbook without `become` (Ansible's Windows become needs explicit configuration and fails without it), and a mandatory `sysprep` step before capture.
+
+That last one is not optional and is worth understanding: an AMI captured from a Windows instance that has not been generalised retains the build-time Administrator password, and EC2Launch will not reliably run `user_data` on instances derived from it. Since a deployed Windows machine gets its Lab Password from `user_data` (`terraform/machine-userdata.ps1.tpl`), skipping sysprep produces an image that builds cleanly and then cannot be logged into.
+
+Before the first Windows build:
+
+```bash
+pip install pywinrm
+ansible-galaxy collection install ansible.windows
+```
+
+A Windows manifest must also override two defaults that are Linux figures — `root_volume_size_gb: 30` or more (Packer cannot shrink below the source AMI's 30GB snapshot) and `instance_type: t3.small` or larger. `images/base-os.yaml` documents both.
+
+Windows roles use `ansible.windows.win_*` modules rather than `apt`/`systemd`; none exist yet, so the first Windows manifest will need one written alongside it.
+
+**Untested.** No image manifest names `windows-2022` yet, so this path has never been through a real build. The Linux path is the one in daily use.
 
 ## Example labs
 

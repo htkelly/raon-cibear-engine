@@ -1,3 +1,14 @@
 pyyaml
 boto3
 cryptography
+
+# Windows image builds only. Ansible talks to a Windows build instance over
+# WinRM, which needs this on the machine running the build — not on the target.
+# Deliberately left commented out: the deploy/capture/destroy workflows install
+# this file on every student run, and none of them build images. Install it
+# alongside the ansible.windows collection when building a Windows image:
+#
+#   pip install pywinrm
+#   ansible-galaxy collection install ansible.windows
+#
+# pywinrm

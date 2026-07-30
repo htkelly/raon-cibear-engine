@@ -44,13 +44,32 @@ debian-12:
 # promotion, boot ordering, and VPC DNS changes, none of which this entry
 # implies. See docs/adr/0019 for why "not yet" rather than "rejected".
 #
-# Nothing has been *built* on this base OS yet: no image manifest in images/
-# names it, and the Packer side (communicator: winrm) is therefore untested.
-# Deploying a stock Windows machine from a lab definition needs no build.
+# Building a custom image on this base OS is supported (the Packer template has
+# a separate windows source using WinRM, a user_data bootstrap, and a mandatory
+# sysprep step), but nothing has exercised it yet: no image manifest in images/
+# names windows-2022. Deploying a *stock* Windows machine from a lab definition
+# needs no build and is the path currently in use.
+#
+# Two things a Windows manifest must set, both of which fail the build if
+# omitted or wrong:
+#
+#   root_volume_size_gb: 30   # or more — the stock Windows AMI's own snapshot
+#                             # is 30GB, and Packer cannot shrink a volume
+#                             # below its source snapshot. The project-wide
+#                             # default of 8 is a Linux figure and will error.
+#   instance_type: t3.small   # or larger — Server 2022 Full on t3.micro's
+#                             # 1GiB is slow enough that WinRM can time out
+#                             # before the bootstrap finishes.
+#
+# The control machine also needs `pip install pywinrm` and
+# `ansible-galaxy collection install ansible.windows` — see requirements.txt.
 windows-2022:
   # 801119661308 is Amazon's own account for Windows AMIs.
   owner: "801119661308"
   filter: "Windows_Server-2022-English-Full-Base-*"
+  # This field is what cli.py reads to decide the whole build is a Windows one:
+  # which Packer source to select, whether to omit `become` from the generated
+  # playbook, and whether to mint a WinRM password.
   communicator: winrm
   username: Administrator
   # Amazon's Windows AMIs register /dev/sda1 as the root device, matching
