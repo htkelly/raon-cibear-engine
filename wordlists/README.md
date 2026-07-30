@@ -18,9 +18,7 @@ rather than reformatted into a Python list. Keeping the file byte-identical to
 what EFF publishes means the citation above can be checked against the
 original, which a hand-transcribed copy could not support.
 
-Replaces a hand-rolled 100-word list previously embedded in `cli.py`. The
-reason for the swap is entropy: three words from 100 is ~19.9 bits, three from
-1296 is ~31.0 bits, and EFF's list was designed for exactly this purpose by
-people who studied the typability trade-off properly. The 3-words-plus-2-digit
-passphrase shape is unchanged — see `docs/adr/0001` in the hub repo for why the
-Lab Password is a passphrase rather than random hex.
+Replaces a hand-rolled 100-word list previously embedded in `cli.py`, for
+entropy: three words from 100 is ~19.9 bits, three from 1296 is ~31.0 bits.
+The Lab Password stays a passphrase rather than random hex because students
+type it into browser-rendered login prompts where paste is unreliable.

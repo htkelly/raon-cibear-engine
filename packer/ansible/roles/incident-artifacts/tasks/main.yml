@@ -1,31 +1,24 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# Plants the traces of a simulated intrusion, so a DFIR lab has something to
-# investigate. Pair with the log-noise role, which surrounds these artifacts
-# with ordinary activity — the focus group's point was that an incident with
-# no confounding context is trivial to "investigate", because the only thing
-# on the machine is the incident.
+# Plants the traces of a simulated intrusion for a forensics lab to
+# investigate: an attacker authenticated over SSH as a service account after a
+# burst of failures, established cron persistence, staged data in /tmp, and
+# cleared their shell history.
 #
-# The scenario modelled: an attacker authenticated over SSH as a service
-# account after a burst of failures, established cron persistence, staged
-# collected data in /tmp, and cleared their shell history.
+# Pair with the log-noise role, which surrounds these artifacts with ordinary
+# activity — an incident on an otherwise empty machine is trivial to find.
 #
-# ---------------------------------------------------------------------------
-# The planted payload is INERT. It writes a marker file and exits. Nothing
-# here beacons, connects out, encrypts, or damages the machine — the exercise
-# is to *find* the persistence mechanism, and a student learns exactly as much
-# from a benign script in a cron job as from a functional implant. Machines
-# built with this role also sit in the private subnet with no outbound route,
-# so nothing here could reach anything even if it tried.
-# ---------------------------------------------------------------------------
+# The planted payload is INERT: it writes a marker file and exits. Nothing here
+# beacons, connects out, encrypts, or damages the machine. The exercise is to
+# find the persistence mechanism, which a benign script demonstrates as well as
+# a functional implant would.
 
 ---
 - name: Compute the incident timestamp
   ansible.builtin.set_fact:
-    # A single reference point every artifact below is derived from, so the
-    # story stays internally consistent — logs, file mtimes and the staged
-    # archive all agree on when this happened.
+    # One reference point for every artifact below, so the logs, file mtimes
+    # and staged archive all agree on when this happened.
     incident_time: "{{ '%Y-%m-%d %H:%M:%S' | strftime((ansible_date_time.epoch | int) - (incident_days_ago | int * 86400)) }}"
     incident_epoch: "{{ (ansible_date_time.epoch | int) - (incident_days_ago | int * 86400) }}"
 
@@ -76,11 +69,9 @@
     touch -d "{{ incident_time }}" /tmp/.cache-staging /tmp/.cache-staging/*
   changed_when: true
 
-# Appended with a heredoc rather than blockinfile: blockinfile always wraps
-# what it writes in "BEGIN/END ANSIBLE MANAGED BLOCK" markers, which would sit
-# in auth.log and give the whole exercise away on the first grep. auth.log has
-# no comment syntax to hide them in either. Not idempotent, but this runs once
-# during an image build — the same reasoning as the dvwa role's setup shell.
+# A heredoc rather than blockinfile, which would wrap its output in ANSIBLE
+# MANAGED BLOCK markers and give the exercise away on the first grep. Not
+# idempotent, but this runs once during an image build.
 - name: Write the authentication trail
   ansible.builtin.shell:
     cmd: |

@@ -1,13 +1,10 @@
 name: Capture and Share
 
 # Reusable workflow, called by a thin capture.yml in each lab repo. Same
-# two-checkout-plus-stage approach as deploy.yml/destroy.yml, same reasoning.
+# two-checkout-plus-stage approach as deploy.yml and destroy.yml.
 #
-# Runs here rather than as a local `cli.py capture` on the student's machine
-# because their AWS credentials are already present as repo secrets from the
-# deploy — requiring a local AWS CLI setup just for capture would reintroduce
-# the local-tooling burden the rest of the self-service flow removed.
-# See docs/adr/0012.
+# Runs here rather than locally because the AWS credentials are already present
+# as repo secrets from the deploy — capture needs no local tooling.
 on:
   workflow_call:
     inputs:
@@ -26,17 +23,16 @@ on:
 jobs:
   capture:
     runs-on: ubuntu-latest
-    # Creating an AMI includes waiting for the snapshot to finish, which is
-    # slower than a deploy and scales with disk size. The default 6-hour limit
-    # is far more than needed; this fails in a recognisable way instead.
+    # Creating an AMI waits on a full snapshot, so this is slower than a deploy
+    # and scales with disk size. Fails recognisably instead of after 6 hours.
     timeout-minutes: 60
     env:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
       AWS_DEFAULT_REGION: us-east-1
-      # See deploy.yml — env var indirection avoids interpolating untrusted
-      # workflow_dispatch input directly into the run: step.
+      # See deploy.yml: env indirection keeps workflow_dispatch input out of
+      # the run: step.
       LAB_NAME: ${{ inputs.lab }}
     steps:
       - name: Check out the calling lab repo
@@ -58,8 +54,8 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r engine/requirements.txt
 
-      # Capture reads instance IDs out of Terraform state, so Terraform has to
-      # be present even though nothing is applied here.
+      # Capture reads instance IDs from Terraform state, so Terraform is needed
+      # even though nothing is applied.
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3
 

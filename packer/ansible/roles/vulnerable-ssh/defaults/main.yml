@@ -1,19 +1,16 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 ---
-# The weak account a student is expected to find. The password is deliberately
-# in a common wordlist — the exercise is credential guessing, so it has to be
-# guessable within a lab session.
+# The account a student is expected to find. The password is in common
+# wordlists on purpose — it has to be guessable within a lab session.
 vulnerable_ssh_user: svc-backup
 vulnerable_ssh_password: password123
 
-# Whether the weak account can sudo without a password. Off by default: an
-# initial foothold and a privilege escalation are separate learning
-# objectives, and a lab should opt into collapsing them.
+# Off by default: a foothold and a privilege escalation are separate exercises,
+# so collapsing them should be opted into.
 vulnerable_ssh_passwordless_sudo: false
 
-# Whether to leave a private key readable in the account's home directory —
-# the lateral-movement variant, used by the pivoting lab so the foothold on
-# one machine yields access to another.
+# Leaves a private key readable in the account's home directory, so a foothold
+# on this machine yields access to another.
 vulnerable_ssh_plant_key: false
 vulnerable_ssh_planted_key: ""

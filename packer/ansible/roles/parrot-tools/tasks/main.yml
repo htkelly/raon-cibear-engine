@@ -1,28 +1,12 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# Installs ParrotOS's own security toolset from Parrot's official APT
-# repository, on top of a plain Debian base — not a native ParrotOS image or
-# ISO. This is the same approach documented by Parrot's own (now-archived)
-# alternate-install project and several community scripts: it pulls in real,
-# Parrot-maintained packages rather than approximating them, without needing
-# Parrot's disk image at all, so there's no AWS Marketplace step anywhere in
-# the path.
+# Installs ParrotOS's security toolset from Parrot's official APT repository
+# onto a plain Debian base — real Parrot-maintained packages, but not a native
+# ParrotOS install. The tools behave identically; only incidental OS-level
+# differences remain.
 #
-# Repository URL and codename verified directly against https://parrotsec.org/docs/
-# on 2026-07-28 — an older, now-archived Parrot install script pointed at a
-# different domain and the deprecated apt-key mechanism, both since broken
-# (confirmed 404). The signing-key method described there (debian.parrot.com/gpg)
-# turned out to be wrong in practice, confirmed by a real build failure: that
-# key's fingerprint doesn't match the one InRelease is actually signed with at
-# all. Fixed by installing Parrot's own parrot-archive-keyring package instead
-# — see the task below for how that key was verified.
-#
-# Caveat worth keeping in mind: this installs Parrot's packages onto a plain
-# Debian base rather than running Parrot's own installer, so it inherits
-# whatever small drift exists between "Debian plus Parrot's repo" and a
-# native ParrotOS install. The security tools themselves are identical either
-# way — only incidental OS-level differences are a risk, not tool behaviour.
+# Requires a Debian base OS: Parrot's repository is built against Debian.
 
 ---
 - name: Install prerequisites for adding a third-party APT repository
@@ -30,19 +14,12 @@
     name: curl
     state: present
 
-# debian.parrot.com/gpg (tried first) is NOT Parrot's APT signing key — it's
-# a wholly different key. Confirmed directly: fetching and dearmoring it into
-# a keyring still left `apt update` reporting NO_PUBKEY for the actual
-# InRelease signature (fingerprint ...7A8286AF0E81EE4A), and comparing
-# `gpg --show-keys` output for both showed no overlap at all — not a rotation,
-# just the wrong key.
+# The signing key comes from Parrot's parrot-archive-keyring package, the same
+# convention Debian and Kali use. Do not substitute debian.parrot.com/gpg — it
+# is a different key entirely and apt will report NO_PUBKEY.
 #
-# The correct key lives in Parrot's own parrot-archive-keyring package, the
-# same convention Debian/Ubuntu/Kali each use for their own archive keyrings
-# (its Provides: field even lists debian-archive-keyring, kali-archive-keyring,
-# ubuntu-keyring). Its filename is resolved from the repo's own Packages index
-# rather than hardcoded, so this doesn't go stale the next time Parrot rotates
-# keys and bumps the keyring package version.
+# The filename is read from the repo's Packages index rather than hardcoded, so
+# this survives Parrot rotating keys and bumping the package version.
 - name: Resolve the current parrot-archive-keyring package filename
   ansible.builtin.shell: |
     set -o pipefail
@@ -59,14 +36,9 @@
   ansible.builtin.apt:
     deb: "https://deb.parrot.sh/parrot/{{ parrot_keyring_filename.stdout }}"
 
-# "echo" is Parrot's current release codename (their releases are named, the
-# way Ubuntu's are), confirmed against their live docs — not the "rolling"
-# suite named in Parrot's archived alternate-install scripts, which no longer
-# resolves. non-free-firmware is a real component (Debian split it out of
-# non-free from bookworm onward) and Parrot's repo carries it too.
-#
-# /usr/share/keyrings/parrot-archive-keyring.gpg is the path the keyring
-# .deb above actually installs to, not a name this role invents.
+# "echo" is Parrot's current release codename — not the "rolling" suite named
+# in their archived install scripts, which no longer resolves. The keyring path
+# is where the .deb above installs to.
 - name: Add the Parrot Security APT repository
   ansible.builtin.copy:
     dest: /etc/apt/sources.list.d/parrot.list
@@ -79,12 +51,9 @@
   ansible.builtin.apt:
     update_cache: yes
 
-# --allow-downgrades is required, not optional: Parrot rebuilds some packages
-# that also exist in plain Debian, occasionally at a lower version number
-# than Debian's own build. Without it, apt refuses to replace Debian's copy
-# with Parrot's — this is the same flag Parrot's own installer tooling uses,
-# for exactly this reason. Ansible's apt module has no equivalent option, so
-# this runs through apt-get directly.
+# --allow-downgrades is required: Parrot rebuilds some Debian packages at a
+# lower version number, and apt refuses to replace Debian's copy without it.
+# Ansible's apt module has no equivalent, hence the raw command.
 - name: Install parrot-tools-full
   ansible.builtin.command:
     cmd: apt-get --allow-downgrades install -y parrot-tools-full
@@ -92,10 +61,8 @@
     DEBIAN_FRONTEND: noninteractive
   changed_when: true
 
-# parrot-tools-full does not include a browser — Parrot's own installer adds
-# Firefox as a separate, explicit package alongside the metapackages.
-# firefox-esr is Debian's standard package name; plain "firefox" isn't
-# published in Debian's own repos.
+# parrot-tools-full ships no browser. firefox-esr is Debian's package name;
+# plain "firefox" is not published there.
 - name: Install Firefox
   ansible.builtin.apt:
     name: firefox-esr

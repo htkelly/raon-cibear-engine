@@ -2,16 +2,10 @@
 # This file should not be considered as independent work by the student.
 #
 # A Samba share exported with no authentication, so a lab can pose share
-# enumeration and information disclosure as an exercise. Pairs naturally with
-# vulnerable-ssh: the share leaks a credential, the credential opens an SSH
-# session.
+# enumeration and information disclosure as an exercise. Pairs with
+# vulnerable-ssh: the share leaks a credential, the credential opens a session.
 #
-# ---------------------------------------------------------------------------
-# SCOPE: private subnet only. Same reasoning as the vulnerable-ssh role — an
-# unauthenticated SMB share must never be given `subnet: public` in a lab
-# definition. A machine using this role also needs port 445 in its
-# `open_ports`, which restricts it to the VPC even in the private subnet.
-# ---------------------------------------------------------------------------
+# A machine using this role needs port 445 in its `open_ports`.
 
 ---
 - name: Install Samba
@@ -40,9 +34,8 @@
   loop_control:
     label: "{{ item.name }}"
 
-# map to guest = bad user is what actually makes an unauthenticated connection
-# land as the guest account rather than being rejected — guest ok on the share
-# alone is not enough.
+# "map to guest = bad user" is what lands an unauthenticated connection on the
+# guest account rather than rejecting it; "guest ok" alone is not enough.
 - name: Configure the share
   ansible.builtin.copy:
     content: |

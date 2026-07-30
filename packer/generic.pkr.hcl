@@ -1,23 +1,18 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# The single Packer template used to build every lab image. It is deliberately
-# generic: what makes one image differ from another lives entirely in its
-# image manifest (images/<name>.yaml), not here. See docs/adr/0009.
-#
-# cli.py supplies every variable below as -var arguments, drawn from the image
-# manifest and the base-OS catalog, and generates a throwaway playbook whose
-# roles list comes straight from the manifest. Build an image with:
+# Builds every lab image. What makes one image differ from another lives in its
+# manifest (images/<name>.yaml), not here, so adding an image needs no edit to
+# this file:
 #
 #   python cli.py build --image <name>
 #
-# Adding a new image requires no edit to this file.
+# cli.py fills in every variable below from the manifest and the base-OS
+# catalog, and generates the playbook from the manifest's roles list.
 #
-# There are two sources rather than one because Windows and Linux builds differ
-# in ways a single source cannot express: the communicator and its credentials,
-# the need for a user_data bootstrap to open WinRM at all, and — the one that
-# actually matters for correctness — a mandatory sysprep step before capture.
-# cli.py selects between them with -only, based on the base OS's communicator.
+# The two sources exist because Windows and Linux builds need different
+# communicators and credentials, a user_data bootstrap to open WinRM, and a
+# sysprep step. cli.py picks one with -only, based on the base OS.
 
 packer {
   required_plugins {
@@ -47,9 +42,7 @@ variable "image_description" {
   default = ""
 }
 
-# The following come from the base-OS catalog entry named by the manifest's
-# base_os field, so the vendor owner ID and AMI name filter are written down
-# once rather than repeated per image.
+# The following come from the base-OS catalog entry named by the manifest.
 variable "base_ami_owner" {
   type        = string
   description = "AWS account ID owning the source AMI, e.g. Canonical's 099720109477."
@@ -67,7 +60,11 @@ variable "username" {
 
 variable "instance_type" {
   type    = string
-  default = "t3.micro"
+  default = "c6a.large"
+  # Sized for build speed, not for running the lab: the instance lives only as
+  # long as the build. cli.py always sets this, so the default here only
+  # applies to a packer build run by hand.
+  description = "Instance type to build on. Unrelated to the instance_type a lab definition gives its machines."
 }
 
 variable "playbook_file" {
@@ -82,39 +79,34 @@ variable "roles_path" {
 
 variable "root_device_name" {
   type        = string
-  description = "Root block device name registered on the source AMI, e.g. /dev/sda1 for Ubuntu, /dev/xvda for Debian. A per-vendor fact from the base-OS catalog, not per-image."
+  description = "Root block device name on the source AMI, e.g. /dev/sda1 for Ubuntu or /dev/xvda for Debian. Comes from the base-OS catalog."
 }
 
 variable "root_volume_size_gb" {
   type        = number
   default     = 8
-  description = "Root volume size in GB. 8 matches the untouched default for both current Linux base OSes; only an image whose roles need meaningfully more disk should override it. Windows needs considerably more — see the windows-2022 catalog entry."
+  description = "Root volume size in GB. Override only for an image whose roles need more disk. Windows needs at least 30 — see the windows-2022 catalog entry."
 }
 
 variable "winrm_password" {
   type      = string
   default   = ""
   sensitive = true
-  # Generated fresh per build by cli.py and passed through the environment as
-  # PKR_VAR_winrm_password rather than as a -var argument, so it does not
-  # appear in the process list. Unused by the Linux source.
+  # Passed through the environment as PKR_VAR_winrm_password rather than as a
+  # -var, so it stays out of the process list. Unused by the Linux source.
   description = "Password Packer authenticates to a Windows build instance with. Set by cli.py; never authored."
 }
 
 variable "build_source_cidrs" {
   type    = list(string)
   default = ["0.0.0.0/0"]
-  # Packer's default is to open the communicator's port to the whole internet
-  # for the life of the build. cli.py narrows this to the builder's own public
-  # IP. It matters most for Windows, where the listener is unencrypted WinRM
-  # with Basic auth enabled (see bootstrap-windows.ps1.pkrtpl), but an SSH
-  # listener open to everyone is not something to leave on either.
+  # Packer would otherwise open the communicator's port to the whole internet
+  # for the life of the build.
   description = "CIDRs allowed to reach the temporary build instance. Set by cli.py to the builder's public IP."
 }
 
-# Resolve the source AMI at build time rather than hardcoding an ID that would
-# go stale as the vendor publishes updates. Both the owner and the filter are
-# parameterised so the same block serves every base OS in the catalog.
+# Resolved at build time rather than hardcoded, since a pinned AMI ID goes
+# stale as the vendor publishes updates.
 data "amazon-ami" "base" {
   region = var.region
   filters = {
@@ -127,7 +119,7 @@ data "amazon-ami" "base" {
 }
 
 locals {
-  # Shared between both sources so the two blocks differ only where they must.
+  # Shared, so the two sources differ only where they must.
   ami_name    = "${var.image_name}-{{timestamp}}"
   common_tags = { Name = var.image_name, Builder = "packer" }
   block_device = {
@@ -139,10 +131,8 @@ locals {
 }
 
 source "amazon-ebs" "linux" {
-  region     = var.region
-  source_ami = data.amazon-ami.base.id
-  # t3.micro keeps build cost near zero; the image is built once by the
-  # educator and reused across every student deployment.
+  region        = var.region
+  source_ami    = data.amazon-ami.base.id
   instance_type = var.instance_type
   communicator  = "ssh"
   ssh_username  = var.username
@@ -152,9 +142,8 @@ source "amazon-ebs" "linux" {
 
   temporary_security_group_source_cidrs = var.build_source_cidrs
 
-  # Explicit even when root_volume_size_gb is left at its 8GB default: getting
-  # device_name wrong silently attaches an extra, unused volume instead of
-  # resizing the real one, so this is worth stating rather than omitting.
+  # Always set: a wrong device_name silently attaches an extra unused volume
+  # rather than resizing the real one.
   launch_block_device_mappings {
     device_name           = local.block_device.device_name
     volume_size           = local.block_device.volume_size
@@ -170,19 +159,16 @@ source "amazon-ebs" "windows" {
   source_ami    = data.amazon-ami.base.id
   instance_type = var.instance_type
 
-  # Amazon's stock Windows AMIs do not accept WinRM until something enables it,
-  # so the bootstrap below runs as user_data before Packer tries to connect.
-  # It also sets the password Packer authenticates with.
+  # Stock Windows AMIs do not accept WinRM until something enables it, so the
+  # bootstrap below runs as user_data first and sets this password.
   communicator   = "winrm"
   winrm_username = var.username
   winrm_password = var.winrm_password
-  # Plain HTTP: the listener is reachable only from build_source_cidrs and the
-  # instance lives for one build. See bootstrap-windows.ps1.pkrtpl for the full
-  # reasoning on why this is an acceptable trade here and nowhere else.
+  # Plain HTTP. Acceptable only because the listener is reachable solely from
+  # build_source_cidrs and the instance lives for one build.
   winrm_use_ssl  = false
   winrm_insecure = true
-  # Windows takes far longer than Linux to reach a state where WinRM answers —
-  # well past the 30m default on a small instance.
+  # Windows can take well past the 30m default to answer on a small instance.
   winrm_timeout = "45m"
 
   user_data = templatefile("${path.root}/bootstrap-windows.ps1.pkrtpl", {
@@ -213,31 +199,26 @@ build {
   provisioner "ansible" {
     only          = ["amazon-ebs.linux"]
     playbook_file = var.playbook_file
-    # ANSIBLE_REMOTE_TMP avoids permission issues when Ansible writes temporary
-    # files on the remote instance running as the login user. ANSIBLE_ROLES_PATH
-    # points at the shared role library so the generated playbook — which lives
-    # elsewhere and contains nothing but a roles list — can resolve them.
+    # REMOTE_TMP avoids permission issues writing temporary files as the login
+    # user; ROLES_PATH lets the generated playbook resolve the shared roles.
     ansible_env_vars = [
       "ANSIBLE_REMOTE_TMP=/tmp/.ansible",
       "ANSIBLE_ROLES_PATH=${var.roles_path}",
     ]
-    # use_proxy=false has Ansible connect directly to the instance over SSH
-    # rather than proxying through the Packer process, avoiding SCP issues.
+    # Connect directly rather than proxying through Packer, avoiding SCP
+    # issues.
     use_proxy = false
   }
 
   provisioner "ansible" {
     only          = ["amazon-ebs.windows"]
     playbook_file = var.playbook_file
-    # No ANSIBLE_REMOTE_TMP here: Ansible's PowerShell shell plugin ignores it
-    # and uses $env:TEMP regardless (ansible/ansible#25794), so setting it would
-    # be a Unix path that quietly does nothing.
+    # No REMOTE_TMP: Ansible's PowerShell plugin ignores it.
     ansible_env_vars = [
       "ANSIBLE_ROLES_PATH=${var.roles_path}",
     ]
-    # The provisioner detects the WinRM communicator and sets ansible_connection
-    # itself, but not the scheme or transport — these must match what
-    # bootstrap-windows.ps1.pkrtpl actually configured on the instance.
+    # The provisioner sets ansible_connection itself, but not the scheme or
+    # transport — these must match what bootstrap-windows.ps1.pkrtpl configured.
     extra_arguments = [
       "-e", "ansible_winrm_scheme=http",
       "-e", "ansible_winrm_transport=basic",
@@ -247,16 +228,11 @@ build {
     use_proxy = false
   }
 
-  # Mandatory, not optional. An AMI captured from a Windows instance that has
-  # not been generalised keeps that instance's identity and, more to the point
-  # here, the build-time Administrator password — and EC2Launch will not
-  # reliably run user_data on instances derived from it. Since a deployed
-  # Windows machine gets its Lab Password from user_data
-  # (terraform/machine-userdata.ps1.tpl), skipping this would produce images
-  # that appear to build correctly and then fail to be logged into.
-  #
-  # --shutdown lets Packer capture the AMI once the instance stops, which is
-  # what AWS's own guidance prescribes for EC2Launch v2 (Server 2022).
+  # Mandatory. An AMI captured without generalising keeps the build-time
+  # Administrator password, and EC2Launch will not reliably run user_data on
+  # instances derived from it — which is how a deployed Windows machine gets
+  # its Lab Password. Skipping this yields images that build fine and then
+  # cannot be logged into. --shutdown lets Packer capture once it stops.
   provisioner "powershell" {
     only = ["amazon-ebs.windows"]
     inline = [
@@ -264,9 +240,8 @@ build {
     ]
   }
 
-  # cli.py reads this to learn the resulting AMI ID and record it in the
-  # image registry. The file itself is throwaway — the registry is the
-  # durable record (see docs/adr/0009).
+  # Throwaway: cli.py reads the AMI ID out of it and records that in the image
+  # registry, which is the durable record.
   post-processor "manifest" {
     output     = "${path.root}/manifest.json"
     strip_path = true

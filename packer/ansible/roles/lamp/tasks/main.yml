@@ -1,13 +1,11 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# LAMP stack (Apache, MariaDB, PHP) with the PHP extensions commonly needed
-# by vulnerable-by-design PHP applications. Kept separate from the dvwa role
-# so a different PHP target can reuse the platform without inheriting DVWA.
+# LAMP stack (Apache, MariaDB, PHP) with the extensions vulnerable-by-design
+# PHP applications tend to need: php-gd for CAPTCHA images, php-xml and
+# php-mbstring for assorted modules, php-curl for remote requests.
 #
-# php-gd: image manipulation used by DVWA's CAPTCHA challenge
-# php-xml, php-mbstring: required by some DVWA modules
-# php-curl: used by DVWA for remote requests in RFI/SSRF challenges
+# Separate from the dvwa role so another PHP target can reuse the platform.
 
 ---
 - name: Install LAMP stack and dependencies

@@ -5,9 +5,8 @@
 #
 # Build with:  python cli.py build --image lab-attacker
 #
-# The roles list below is passed straight through into a generated Ansible
-# playbook, so it uses Ansible's own role syntax — a bare name, or a mapping
-# with `role:` plus parameters when a role takes them.
+# The roles list is Ansible's own role syntax: a bare name, or a mapping with
+# `role:` plus parameters.
 
 description: >
   Attacker desktop: Ubuntu 22.04 with an XFCE desktop delivered over VNC and a

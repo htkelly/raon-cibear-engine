@@ -15,7 +15,7 @@ terraform.tfstate.backup
 .current-lab
 
 # Cohort file: student AWS account IDs for batch AMI sharing. Never commit —
-# it identifies individual students. See docs/adr/0010 (in the hub repo).
+# it identifies individual students.
 cohort.txt
 cohort-*.txt
 
@@ -24,27 +24,25 @@ cohort-*.txt
 .image-sharing.json
 
 # Packer build output. The durable record of what was built is
-# image-registry.yaml, which IS committed. See docs/adr/0009 (in the hub repo).
+# image-registry.yaml, which IS committed.
 packer/manifest.json
 
 # Generated fresh from an image manifest on every build, then deleted.
 packer/ansible/.build-playbook.yml
 
-# WireGuard client configs — contain a private key, never commit. Named
-# lab-<deployment-id>.conf, one per deploy (docs/adr/0016), so this has to be a
-# pattern rather than the old fixed lab-gw.conf name.
+# WireGuard client configs — contain a private key, never commit. One per
+# deploy, named lab-<deployment-id>.conf, hence the pattern.
 lab-*.conf
 
 # Structured deploy summary — regenerated each deploy, contains the Lab Password
 deploy-summary.json
 
-# Which Captured Images the last capture produced, and the account they were
-# shared with. Regenerated per capture, not source. See docs/adr/0012.
+# Which images the last capture produced, and the account they were shared
+# with. Regenerated per capture, not source.
 capture-summary.json
 
 # Grading submissions list: student identifiers paired with their submitted AMI
-# IDs. Never commit — it identifies individual students, same reasoning as
-# cohort.txt above. See docs/adr/0014 (in the hub repo).
+# IDs. Never commit — it identifies individual students, like cohort.txt above.
 submissions.txt
 submissions-*.txt
 

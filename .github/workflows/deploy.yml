@@ -1,14 +1,11 @@
 name: Deploy Lab
 
-# Reusable workflow, called by a thin deploy.yml in each lab repo (e.g.
-# raon-cibear-lab-pivoting) via `uses: htkelly/raon-cibear-engine/.github/
-# workflows/deploy.yml@main`. See docs/adr/0013.
+# Reusable workflow, called by a thin deploy.yml in each lab repo via
+# `uses: htkelly/raon-cibear-engine/.github/workflows/deploy.yml@main`.
 #
-# cli.py resolves labs/, terraform/, images/, and packer/ relative to its own
-# location (this repo), but a lab's YAML now lives in the *calling* repo, not
-# here — so this workflow checks out both repos and stages the calling repo's
-# lab file into this repo's labs/ directory before running cli.py, rather
-# than teaching cli.py a second path convention.
+# cli.py resolves labs/, terraform/, images/ and packer/ relative to its own
+# location, but the lab YAML lives in the calling repo — so both repos are
+# checked out and the lab file is staged into labs/ before cli.py runs.
 on:
   workflow_call:
     inputs:
@@ -39,14 +36,11 @@ jobs:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
-      # Lab images are region-specific and image-registry.yaml records the
-      # region they were built in; stock images resolve per-region at deploy
-      # time. Pinned to match the registry.
+      # Lab images are built per region, so this must match the region recorded
+      # in image-registry.yaml.
       AWS_DEFAULT_REGION: us-east-1
-      # Workflow inputs are assigned to env vars rather than interpolated
-      # directly into the run: step below — direct ${{ inputs.* }} interpolation
-      # into a shell command is a known script-injection vector for untrusted
-      # workflow_dispatch input.
+      # Inputs go through env vars rather than being interpolated into the
+      # run: step, which would be a script-injection vector.
       LAB_NAME: ${{ inputs.lab }}
       ALLOWED_CIDRS: ${{ inputs.allowed_cidrs }}
     steps:
@@ -78,10 +72,8 @@ jobs:
           cp "lab-repo/labs/${LAB_NAME}.yaml" "engine/labs/${LAB_NAME}.yaml"
 
       - name: Deploy lab
-        # ALLOWED_CIDRS is deliberately unquoted so a space-separated list of
-        # multiple CIDRs word-splits into separate --allowed-cidrs arguments
-        # (cli.py's argparse uses nargs="+"). LAB_NAME is quoted since it's a
-        # single value.
+        # ALLOWED_CIDRS is unquoted on purpose, so a space-separated list
+        # word-splits into separate --allowed-cidrs arguments.
         working-directory: engine
         run: python cli.py deploy --lab "$LAB_NAME" --allowed-cidrs $ALLOWED_CIDRS
 
@@ -90,10 +82,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wireguard-config
-          # Glob, not a fixed name: the config is written as
-          # lab-<deployment-id>.conf so each deploy gets a distinct tunnel name
-          # (docs/adr/0016). Consumers read the actual filename out of
-          # deploy-summary.json's wireguard_config_file field.
+          # A glob, since the config is named lab-<deployment-id>.conf.
+          # Consumers read the real filename from deploy-summary.json.
           path: engine/lab-*.conf
           if-no-files-found: ignore
 

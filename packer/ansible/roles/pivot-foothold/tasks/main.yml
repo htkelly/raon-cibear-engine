@@ -2,18 +2,13 @@
 # This file should not be considered as independent work by the student.
 #
 # Turns a machine into a usable pivot point: the host a student reaches first
-# and must tunnel *through* to reach anything else.
+# and must tunnel through to reach anything else. Pair it with `ingress_from`
+# in the lab definition, which is what makes the target unreachable directly.
 #
-# This role is what makes a pivoting lab actually require pivoting. Without it
-# a "jump host" is a stock machine with no tooling, no onward route, and
-# nothing to suggest the internal network exists — so the exercise collapses
-# into "connect to the target directly", which the lab's own network topology
-# is supposed to prevent (see the `ingress_from` field in a lab definition).
-#
-# Deliberately spare: openssh-client, netcat, socat and curl are enough to
-# forward a port or open a SOCKS proxy, and nothing more. A jump host carrying
-# the full pentest-tools set would let a student do the whole exercise from
-# here and never learn to tunnel.
+# Deliberately spare — openssh-client, netcat, socat and curl are enough to
+# forward a port or open a SOCKS proxy. A jump host carrying the full
+# pentest-tools set would let a student finish the exercise from here and never
+# learn to tunnel.
 
 ---
 - name: Install pivot tooling
@@ -21,11 +16,9 @@
     name: "{{ pivot_foothold_packages }}"
     state: present
 
-# Both are sshd defaults, but a pivot lab depends on them entirely: without
-# AllowTcpForwarding a student cannot set up `ssh -L` or `ssh -D` through this
-# host, and the exercise is unsolvable for a reason nothing on the machine
-# explains. Stated explicitly so a future base image tightening the default
-# cannot break the lab silently.
+# Already sshd defaults, but stated explicitly: without AllowTcpForwarding,
+# `ssh -L` and `ssh -D` fail and the exercise becomes unsolvable for a reason
+# nothing on the machine explains.
 - name: Ensure SSH forwarding is permitted
   ansible.builtin.copy:
     content: |

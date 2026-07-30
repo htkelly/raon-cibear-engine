@@ -5,8 +5,8 @@
 #
 # Build with:  python cli.py build --image lab-web
 #
-# Note that lamp is listed before dvwa — roles are applied in order, and the
-# dvwa role assumes Apache, MariaDB and PHP are already present.
+# Roles apply in order, so lamp must precede dvwa — the dvwa role assumes
+# Apache, MariaDB and PHP are already present.
 
 description: >
   Web target: Ubuntu 22.04 running DVWA on a LAMP stack, with the database

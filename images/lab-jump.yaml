@@ -5,14 +5,10 @@
 #
 # Build with:  python cli.py build --image lab-jump
 #
-# This is the one machine in that lab reachable from the student's own IP. It
-# is deliberately NOT an attacker desktop: it carries only enough tooling to
-# forward a port or open a SOCKS proxy, so the exercise is to tunnel through
-# it rather than to work from it. The full toolset lives on the attacker
-# machine, which sits in the private subnet.
-#
-# No desktop role, so this image is much faster to build than the attacker
-# images and adds no VNC surface to a public-subnet machine.
+# Deliberately not an attacker desktop: it carries only enough tooling to
+# forward a port or open a SOCKS proxy, so the exercise is to tunnel through it
+# rather than work from it. The full toolset lives on the attacker machine.
+# With no desktop role it also builds far faster than the attacker images.
 
 description: >
   Pivot foothold: Ubuntu 22.04 with SSH forwarding, minimal tunnelling tools,
@@ -23,8 +19,8 @@ base_os: ubuntu-22.04
 roles:
   - base
   - pivot-foothold
-  # The way in. A student guesses this account rather than being handed it,
-  # so the first step of the exercise is credential discovery.
+  # The way in. The account is guessed rather than handed over, so credential
+  # discovery is the first step of the exercise.
   - role: vulnerable-ssh
     vulnerable_ssh_user: svc-deploy
     vulnerable_ssh_password: password123

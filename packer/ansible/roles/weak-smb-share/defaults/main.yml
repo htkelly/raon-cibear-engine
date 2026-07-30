@@ -4,14 +4,13 @@
 weak_smb_share_name: shared
 weak_smb_share_path: /srv/shared
 
-# Guest access with no credentials — the point of the exercise is that an
-# unauthenticated share enumeration finds something it should not.
+# Guest access with no credentials: the exercise is that unauthenticated
+# enumeration finds something it should not.
 weak_smb_guest_ok: true
 
-# Files planted in the share. Each entry is a filename and its content. The
-# default set models the realistic failure mode this exercise teaches: not a
-# flag sitting in the open, but credentials left in a file nobody thought was
-# reachable.
+# Files planted in the share, as filename and content. The default set models
+# the realistic failure: not a flag in the open, but credentials left in a file
+# nobody thought was reachable.
 weak_smb_files:
   - name: readme.txt
     content: |

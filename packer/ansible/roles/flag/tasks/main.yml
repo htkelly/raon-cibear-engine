@@ -1,20 +1,18 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# Drops a flag file — a single, known marker whose presence or content proves
-# a student reached a particular state on a machine.
+# Drops a flag file: a known marker whose presence or content proves a student
+# reached a particular state.
 #
-# This is the role that connects image building to grading. A lab marks the
-# machine capturable and declares a grading_checks command against the same
-# path this role wrote:
+# This is what connects image building to grading. Mark the machine capturable
+# in the lab definition and point a grading check at the same path:
 #
 #   grading_checks:
 #     - name: root flag read
 #       command: sudo test -f /home/ubuntu/loot/flag.txt
 #
-# Parameterised (see defaults/main.yml) so one role serves every lab rather
-# than each lab needing its own near-identical copy. List it more than once in
-# a manifest to plant several flags.
+# See defaults/main.yml for the parameters. List the role more than once in a
+# manifest to plant several flags.
 
 ---
 - name: Ensure the flag's parent directory exists

@@ -5,14 +5,10 @@
 #
 # Build with:  python cli.py build --image lab-compromised
 #
-# Role order matters. lamp and log-noise run before incident-artifacts so the
-# ordinary web and authentication history is already in place when the
-# intrusion is layered on top of it; planting the incident first and the noise
-# afterwards would leave the attack sitting at the end of every log file,
-# which is exactly the giveaway the noise exists to prevent.
-#
-# The planted payload is inert — see the incident-artifacts role for what is
-# and is not simulated here.
+# Role order matters: log-noise must run before incident-artifacts, so the
+# intrusion is layered into existing history rather than sitting at the end of
+# every log file. The planted payload is inert — see the incident-artifacts
+# role for what is and is not simulated.
 
 description: >
   Compromised host: Ubuntu 22.04 running a web server, carrying two weeks of

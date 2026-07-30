@@ -1,5 +1,5 @@
-# WireGuard client configs — named lab-<deployment-id>.conf, one per deploy
-# (see the engine repo's docs/adr/0016). Contains a private key, never commit.
+# WireGuard client configs — one per deploy, named lab-<deployment-id>.conf.
+# Contains a private key, never commit.
 lab-*.conf
 deploy-summary.json
 capture-summary.json

@@ -1,25 +1,16 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# Generates weeks of ordinary-looking log activity, so that the artifacts
-# planted by the incident-artifacts role are surrounded by context rather than
-# being the only thing on the machine.
+# Generates weeks of ordinary log activity, so the artifacts planted by the
+# incident-artifacts role sit in context rather than being the only thing on
+# the machine. An auth.log containing six lines, all of them the attack,
+# teaches nothing about triage.
 #
-# This exists because of a specific point raised in the educator focus group
-# (see the interim report, section 6.1): investigating a simulated incident
-# requires a simulated history of normal operation around it, "otherwise it is
-# trivial to investigate the simulated incident due to the lack of confounding
-# context". A machine whose auth.log contains six lines, all of them the
-# attack, teaches nothing about triage.
+# Not a behavioural simulation: entries are randomly distributed within working
+# hours and are statistically distinguishable from real activity. Enough noise
+# to make triage a real task, no more.
 #
-# What this is not: a behavioural simulation. Entries are randomly distributed
-# within working hours, and a determined student could distinguish them from
-# genuine activity by their statistical regularity. Generating convincing
-# synthetic user behaviour is a research problem in its own right — a focus
-# group participant raised using LLMs for it, which the dissertation scopes out
-# as future work. This is enough noise to make triage a real task, no more.
-#
-# Runs entirely at build time; nothing is left running on the machine.
+# Runs entirely at build time and leaves nothing running.
 
 ---
 - name: Generate ordinary authentication activity
@@ -39,15 +30,14 @@
       def stamp(t):
           return time.strftime("%b %e %H:%M:%S", time.localtime(t))
 
-      # (epoch, line) pairs sorted on the epoch, not on the rendered
-      # timestamp: a syslog timestamp carries no year, so sorting the text
-      # would misorder the file wherever the window crosses a month boundary.
+      # Sorted on the epoch, not the rendered timestamp — syslog timestamps
+      # carry no year, so sorting text misorders across a month boundary.
       entries = []
       for day in range({{ log_noise_days }}, 0, -1):
           midnight = now - day * 86400
           for _ in range({{ log_noise_logins_per_day }}):
-              # Working hours only — activity spread evenly across the clock
-              # reads as automation rather than as people.
+              # Working hours only: activity spread evenly across the clock
+              # reads as automation rather than people.
               t = midnight + random.randint(8 * 3600, 18 * 3600)
               user = random.choice(users)
               ip = random.choice(ips)

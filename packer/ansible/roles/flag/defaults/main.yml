@@ -11,18 +11,16 @@
 #       flag_content: "CTF{some-value}"
 #
 ---
-# Where the flag lands. Somewhere a student must actually earn access to —
-# /root by default, so reading it implies a privilege escalation rather than
-# just an SSH session.
+# Where the flag lands. /root by default, so reading it implies a privilege
+# escalation rather than just an SSH session.
 flag_path: /root/flag.txt
 
-# The value a grading_checks command greps for. Deliberately not random: a
-# lab's grading checks are authored in the lab YAML and have to know what
-# they are looking for.
+# What a grading check greps for. Not random — the check is authored in the lab
+# YAML and has to know the value.
 flag_content: "raon-cibear{replace-me-per-lab}"
 
 flag_owner: root
 flag_group: root
-# 0400 — readable only by the owner, so the flag is a genuine access-control
-# check rather than something any local user can cat.
+# Owner-only, so the flag is a real access-control check rather than something
+# any local user can cat.
 flag_mode: "0400"

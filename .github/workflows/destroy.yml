@@ -1,7 +1,7 @@
 name: Destroy Lab
 
-# Reusable workflow, called by a thin destroy.yml in each lab repo. Symmetric
-# with deploy.yml — same two-checkout-plus-stage approach, same reasoning.
+# Reusable workflow, called by a thin destroy.yml in each lab repo. Same
+# two-checkout-plus-stage approach as deploy.yml.
 on:
   workflow_call:
     inputs:
@@ -25,8 +25,8 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
       AWS_DEFAULT_REGION: us-east-1
-      # See deploy.yml — env var indirection avoids interpolating untrusted
-      # workflow_dispatch input directly into the run: step.
+      # See deploy.yml: env indirection keeps workflow_dispatch input out of
+      # the run: step.
       LAB_NAME: ${{ inputs.lab }}
     steps:
       - name: Check out the calling lab repo

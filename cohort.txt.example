@@ -14,9 +14,7 @@
 # Re-run it after rebuilding an image: a rebuild produces a new AMI that is
 # shared with nobody, and 'cli.py build' will warn you when that has happened.
 #
-# Keep this file out of version control — it identifies individual students,
-# and this repository is mirrored into the student-facing template repo.
-# See docs/adr/0010.
+# Keep this file out of version control — it identifies individual students.
 
 # 123456789012
 # 210987654321

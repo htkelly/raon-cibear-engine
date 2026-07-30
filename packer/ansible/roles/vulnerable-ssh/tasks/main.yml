@@ -4,21 +4,11 @@
 # Creates a deliberately weak SSH account, so a lab can pose credential
 # guessing or lateral movement as an exercise.
 #
-# ---------------------------------------------------------------------------
-# SCOPE: private subnet only.
+# Every lab machine runs in the private subnet, with no route to or from the
+# internet, which is what makes an account like this safe to plant.
 #
-# A machine built with this role must never be given `subnet: public` in a lab
-# definition. Public-subnet machines are reachable from the student's own IP
-# over the internet, and a guessable SSH account is exactly the thing that
-# gets found and used by someone other than the student. Machines in the
-# private subnet have no route to or from the internet and are reachable only
-# through the gateway — which is the entire reason this project puts
-# deliberately vulnerable machines there. See the isolation design principle
-# in CLAUDE.md and the private route table in terraform/main.tf.
-# ---------------------------------------------------------------------------
-#
-# Parameterised (see defaults/main.yml): the account name, its password,
-# whether it can sudo, and whether it carries a private key to somewhere else.
+# See defaults/main.yml for the account name, password, sudo rights, and
+# whether it carries a private key to another machine.
 
 ---
 - name: Create the weak account
@@ -27,22 +17,17 @@
     shell: /bin/bash
     create_home: true
 
-# chpasswd rather than the user module's `password:` field, which expects a
-# pre-hashed value and drives Ansible's password_hash filter — that needs
-# passlib or Python's crypt module, and crypt was removed in Python 3.13.
-# Depending on the build host's Python version to set a lab password is a
-# needless way for a build to fail. This mirrors what
-# terraform/machine-userdata.sh.tpl already does at boot.
+# chpasswd rather than the user module's `password:`, which needs a pre-hashed
+# value via password_hash — that requires passlib or Python's crypt module,
+# removed in 3.13.
 - name: Set the weak account's password
   ansible.builtin.shell: |
     echo "{{ vulnerable_ssh_user }}:{{ vulnerable_ssh_password }}" | chpasswd
   changed_when: true
 
-# Both Ubuntu and Debian cloud images ship with password authentication
-# disabled. terraform/machine-userdata.sh.tpl already re-enables it at boot in
-# 00-allow-password.conf; this file is numbered higher so that a machine built
-# with this role keeps password auth even if that boot-time behaviour changes,
-# rather than silently becoming an unsolvable exercise.
+# Ubuntu and Debian cloud images disable password authentication. The boot
+# script re-enables it too, but this file is numbered higher so the exercise
+# stays solvable even if that changes.
 - name: Ensure SSH password authentication is enabled
   ansible.builtin.copy:
     content: |
@@ -60,22 +45,20 @@
     dest: "/etc/sudoers.d/90-{{ vulnerable_ssh_user }}"
     owner: root
     group: root
-    # 0440 is what sudo requires of files in sudoers.d; anything more
-    # permissive and sudo refuses to read the file at all.
+    # sudo refuses to read anything in sudoers.d more permissive than 0440.
     mode: "0440"
     validate: "visudo -cf %s"
   when: vulnerable_ssh_passwordless_sudo | bool
 
-# The lateral-movement variant: a key to *another* machine, left where a
-# student who lands on this one will find it. Used by the pivoting lab.
+# The lateral-movement variant: a key to another machine, left where a student
+# landing on this one will find it.
 - name: Ensure the weak account has an .ssh directory
   ansible.builtin.file:
     path: "/home/{{ vulnerable_ssh_user }}/.ssh"
     state: directory
     owner: "{{ vulnerable_ssh_user }}"
     group: "{{ vulnerable_ssh_user }}"
-    # 0700 — ssh refuses to use a private key whose directory is group- or
-    # world-accessible, so a looser mode here makes the planted key unusable.
+    # ssh refuses a private key in a group- or world-accessible directory.
     mode: "0700"
   when: vulnerable_ssh_plant_key | bool
 

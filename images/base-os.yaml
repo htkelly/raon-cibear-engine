@@ -1,16 +1,12 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# Base-OS catalog. Each entry records everything Packer needs in order to
-# resolve and connect to a stock vendor AMI, so that an image manifest only
-# has to name a base OS. See docs/adr/0009.
+# Base-OS catalog: how to resolve and connect to each stock vendor AMI, so an
+# image manifest only has to name a base OS. It also lets a lab definition say
+# `base_os: ubuntu-22.04` for a machine needing no custom image at all, rather
+# than pinning a region-specific AMI ID.
 #
-# This is also what lets a lab definition say `base_os: ubuntu-22.04` for a
-# machine that needs no custom image at all (the gateway, a bare jump host)
-# instead of pinning a region-specific AMI ID by hand — cli.py resolves the
-# most recent matching AMI at deploy time.
-#
-# Adding a new base operating system is a new entry here; nothing else changes.
+# Adding a new base operating system is a new entry here and nothing else.
 
 ubuntu-22.04:
   # 099720109477 is Canonical's official AWS account.
@@ -18,11 +14,8 @@ ubuntu-22.04:
   filter: "ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*"
   communicator: ssh
   username: ubuntu
-  # Canonical's official AMIs register /dev/sda1 as the root device, even
-  # though the guest sees it as xvda/nvme0n1 depending on instance type.
-  # Needed so Packer can resize the root volume for images that need more
-  # than the base OS's default — get this wrong and Packer silently attaches
-  # an extra, unused volume instead of resizing the real one.
+  # Canonical registers /dev/sda1, even though the guest sees xvda or nvme0n1.
+  # Wrong here, and Packer attaches an extra unused volume instead of resizing.
   root_device_name: /dev/sda1
 
 debian-12:
@@ -31,47 +24,34 @@ debian-12:
   filter: "debian-12-amd64-*"
   communicator: ssh
   username: admin
-  # Debian's official AMIs register xvda as the root device, unlike Ubuntu's
-  # sda1 — confirmed against the Debian wiki, not assumed from the Ubuntu entry.
+  # Debian registers xvda, unlike Ubuntu's sda1.
   root_device_name: /dev/xvda
 
-# Windows Server 2022, for a single standalone Windows machine. Enabled now
-# that the deploy-side gaps are closed: terraform/machine-userdata.ps1.tpl
-# delivers the Lab Password via PowerShell, and the Guacamole RDP connection
-# block passes credentials. See docs/adr/0019.
+# Windows Server 2022, for a single standalone Windows machine. A domain
+# controller is not supported.
 #
-# A domain controller is deliberately not supported yet — that needs AD DS
-# promotion, boot ordering, and VPC DNS changes, none of which this entry
-# implies. See docs/adr/0019 for why "not yet" rather than "rejected".
+# A stock Windows machine can be deployed straight from a lab definition with
+# no build. Building a custom image on it is also supported, but no manifest
+# uses it yet, so that path is untested.
 #
-# Building a custom image on this base OS is supported (the Packer template has
-# a separate windows source using WinRM, a user_data bootstrap, and a mandatory
-# sysprep step), but nothing has exercised it yet: no image manifest in images/
-# names windows-2022. Deploying a *stock* Windows machine from a lab definition
-# needs no build and is the path currently in use.
+# A Windows manifest must set the following or the build fails:
 #
-# Two things a Windows manifest must set, both of which fail the build if
-# omitted or wrong:
+#   root_volume_size_gb: 30   # or more — Packer cannot shrink below the stock
+#                             # AMI's own 30GB snapshot, and the default 8 is
+#                             # a Linux figure.
 #
-#   root_volume_size_gb: 30   # or more — the stock Windows AMI's own snapshot
-#                             # is 30GB, and Packer cannot shrink a volume
-#                             # below its source snapshot. The project-wide
-#                             # default of 8 is a Linux figure and will error.
-#   instance_type: t3.small   # or larger — Server 2022 Full on t3.micro's
-#                             # 1GiB is slow enough that WinRM can time out
-#                             # before the bootstrap finishes.
+# The build instance type needs no override: the default is already large
+# enough that WinRM answers well inside the bootstrap timeout.
 #
-# The control machine also needs `pip install pywinrm` and
+# Building also needs `pip install pywinrm` and
 # `ansible-galaxy collection install ansible.windows` — see requirements.txt.
 windows-2022:
   # 801119661308 is Amazon's own account for Windows AMIs.
   owner: "801119661308"
   filter: "Windows_Server-2022-English-Full-Base-*"
-  # This field is what cli.py reads to decide the whole build is a Windows one:
-  # which Packer source to select, whether to omit `become` from the generated
-  # playbook, and whether to mint a WinRM password.
+  # Selects the whole Windows build path: which Packer source is used, whether
+  # the generated playbook uses `become`, and whether a WinRM password is minted.
   communicator: winrm
   username: Administrator
-  # Amazon's Windows AMIs register /dev/sda1 as the root device, matching
-  # Canonical's Ubuntu entry above rather than Debian's xvda.
+  # Amazon's Windows AMIs register /dev/sda1, like Ubuntu rather than Debian.
   root_device_name: /dev/sda1

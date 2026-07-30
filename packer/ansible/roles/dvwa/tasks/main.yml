@@ -1,19 +1,16 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# DVWA (Damn Vulnerable Web Application) — an intentionally vulnerable PHP
-# application used for security training. Requires the lamp role to have run
-# first; list them in that order in the image manifest.
+# DVWA (Damn Vulnerable Web Application), an intentionally vulnerable PHP
+# application. List the lamp role before this one in the image manifest.
 #
-# DVWA is pre-configured so students can start attacking immediately:
-#   - Database initialised and populated with sample data
-#   - Default security level set to "low" (fewest mitigations, widest attack surface)
-#   - allow_url_include enabled for Remote File Inclusion (RFI) exercises
-#   - Root URL redirects to /dvwa/ for convenience
+# Arrives ready to attack: the database is initialised, the security level is
+# "low", allow_url_include is on for the file-inclusion exercises, and the root
+# URL redirects to /dvwa/.
 
 ---
-# DVWA's config connects as 'dvwa'@'127.0.0.1' (TCP, not socket) so the
-# MySQL user must be created with the 127.0.0.1 host specifier.
+# DVWA connects over TCP rather than a socket, so the user needs the
+# 127.0.0.1 host specifier.
 - name: Create DVWA database and user
   ansible.builtin.shell: |
     mysql -u root <<'SQL'
@@ -40,19 +37,27 @@
     group: www-data
     mode: '0644'
 
-# "low" security level disables most input validation and mitigations,
-# giving students the widest attack surface for learning purposes.
-# Students can raise the level in the DVWA Security settings page.
+# "low" disables most input validation, for the widest attack surface.
+# Students can raise it from DVWA's own Security settings page.
+#
+# The whole assignment is replaced rather than just the word "impossible",
+# because upstream now wraps the default in a getenv() call. The check that
+# follows exists because a replace that matches nothing is not an error — the
+# image would build clean and ship at "impossible", with every exercise
+# unsolvable.
 - name: Set default security level to low
   ansible.builtin.replace:
     path: /var/www/html/dvwa/config/config.inc.php
-    regexp: "'default_security_level' ] = 'impossible'"
-    replace: "'default_security_level' ] = 'low'"
+    regexp: "^(\\s*\\$_DVWA\\[\\s*'default_security_level'\\s*\\]\\s*=\\s*).*$"
+    replace: "\\1'low';"
 
-# allow_url_include is required for DVWA's Remote File Inclusion (RFI)
-# exercises. It is disabled in PHP by default for obvious security reasons —
-# enabling it here is intentional and appropriate for an isolated lab target.
-# Hardcoded to the Ubuntu 22.04 PHP 8.1 config path.
+- name: Verify the security level was applied
+  ansible.builtin.command:
+    cmd: grep -Eq "default_security_level.*'low'" /var/www/html/dvwa/config/config.inc.php
+  changed_when: false
+
+# Required for the remote file inclusion exercises, and off by default in PHP
+# for good reason. The path is specific to Ubuntu 22.04's PHP 8.1.
 - name: Enable allow_url_include for RFI challenges
   ansible.builtin.copy:
     dest: /etc/php/8.1/apache2/conf.d/99-dvwa.ini
@@ -60,8 +65,7 @@
       allow_url_fopen = On
       allow_url_include = On
 
-# Redirect the root URL to /dvwa/ so students can navigate to the machine's
-# IP directly without knowing the DVWA subpath.
+# So the machine's IP alone reaches DVWA, without knowing the subpath.
 - name: Add root redirect to DVWA
   ansible.builtin.copy:
     dest: /etc/apache2/conf-available/dvwa-redirect.conf
@@ -72,8 +76,7 @@
   ansible.builtin.command: a2enconf dvwa-redirect
   changed_when: true
 
-# Apache serves DVWA as www-data; the uploads directory must be world-writable
-# for DVWA's file upload vulnerability exercises.
+# World-writable so the file upload exercises work under www-data.
 - name: Set DVWA directory ownership
   ansible.builtin.file:
     path: /var/www/html/dvwa
@@ -91,22 +94,50 @@
     name: apache2
     state: reloaded
 
-# DVWA's database must be initialised via its web setup page — there is no
-# CLI alternative. This curl sequence logs in as admin and submits the
-# "Create / Reset Database" form, populating all tables. The cookie jar
-# preserves the session between the login POST and the setup POST.
+# There is no CLI alternative: this logs in as admin and submits DVWA's own
+# "Create / Reset Database" form. The cookie jar carries the session across the
+# requests.
+#
+# Both forms are CSRF-protected, so each POST must carry a user_token scraped
+# from a freshly-rendered copy of the page it posts to — DVWA mints a new token
+# on every render, and a POST without one is silently redirected to logout.
 - name: Initialize DVWA database via web interface
-  ansible.builtin.shell: |
-    curl -s -c /tmp/dvwa-cookie.txt http://localhost/dvwa/login.php > /dev/null
-    curl -s -X POST \
-      -b /tmp/dvwa-cookie.txt -c /tmp/dvwa-cookie.txt \
-      --data-urlencode "username=admin" \
-      --data-urlencode "password=password" \
-      --data-urlencode "Login=Login" \
-      -L http://localhost/dvwa/login.php > /dev/null
-    curl -s -X POST \
-      -b /tmp/dvwa-cookie.txt -c /tmp/dvwa-cookie.txt \
-      --data-urlencode "create_db=Create / Reset Database" \
-      -L http://localhost/dvwa/setup.php > /tmp/dvwa-setup.log 2>&1
-    rm -f /tmp/dvwa-cookie.txt
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      jar=$(mktemp); page=$(mktemp)
+      trap 'rm -f "$jar" "$page"' EXIT
+
+      # Reads the value out of DVWA's hidden token field, tolerating either
+      # quoting style and any attribute order.
+      token() {
+        sed -n "s/.*name=['\"]user_token['\"][^>]*value=['\"]\([^'\"]*\)['\"].*/\1/p" "$page" | head -1
+      }
+
+      curl -sS -c "$jar" -o "$page" http://localhost/dvwa/login.php
+      t=$(token)
+      [ -n "$t" ] || { echo "no user_token on login.php"; exit 1; }
+      curl -sS -b "$jar" -c "$jar" -L -o /dev/null \
+        --data-urlencode "username=admin" \
+        --data-urlencode "password=password" \
+        --data-urlencode "Login=Login" \
+        --data-urlencode "user_token=$t" \
+        http://localhost/dvwa/login.php
+
+      curl -sS -b "$jar" -c "$jar" -L -o "$page" http://localhost/dvwa/setup.php
+      t=$(token)
+      [ -n "$t" ] || { echo "no user_token on setup.php"; exit 1; }
+      curl -sS -b "$jar" -c "$jar" -L -o /tmp/dvwa-setup.log \
+        --data-urlencode "create_db=Create / Reset Database" \
+        --data-urlencode "user_token=$t" \
+        http://localhost/dvwa/setup.php
   changed_when: true
+
+# curl reports success for an HTTP error page too, so the only trustworthy
+# signal is the schema DVWA's setup is supposed to have created. Without this
+# the image builds clean and students meet a "database not set up" error.
+- name: Verify the DVWA database was initialised
+  ansible.builtin.command:
+    cmd: mysql -u root -D dvwa -e "SELECT COUNT(*) FROM users;"
+  changed_when: false

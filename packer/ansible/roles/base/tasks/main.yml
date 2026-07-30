@@ -7,29 +7,21 @@
 # available.
 
 ---
-# The universe repository is an Ubuntu concept — Debian has no equivalent and
-# add-apt-repository may not even be installed on a minimal Debian image.
-# Guarded rather than assumed now that Debian is a second base OS in the
-# catalog (debian-12) alongside Ubuntu.
+# Ubuntu only: Debian has no universe repository, and may not even ship
+# add-apt-repository.
 - name: Enable universe repository
   ansible.builtin.command: add-apt-repository -y universe
   when: ansible_distribution == "Ubuntu"
   changed_when: true
 
-# needrestart ships by default on both Debian (since bookworm) and Ubuntu
-# 22.04, and its post-apt hook prompts interactively about which services to
-# restart. DEBIAN_FRONTEND=noninteractive does NOT reliably suppress this —
-# confirmed by a real build hang: `apt-get install parrot-tools-full` sat for
-# ~3 hours with no output and no error, because Packer's ansible provisioner
-# allocates no pty for the prompt to appear on or fail against. Writing this
-# override before any apt install (including the dist-upgrade immediately
-# below, which can itself trigger it) covers every role that follows,
-# whether needrestart is already present on the base image or only arrives
-# later as some other package's dependency — the config is read fresh each
-# time needrestart's hook runs, not just at install time. The conf.d
-# directory is created explicitly first: ansible.builtin.copy does not
-# create missing parent directories (verified directly — it fails with
-# "Destination directory ... does not exist" rather than making one).
+# needrestart's post-apt hook prompts about which services to restart, and
+# DEBIAN_FRONTEND=noninteractive does not suppress it. Packer's ansible
+# provisioner allocates no pty, so the prompt neither appears nor fails — the
+# build simply hangs for hours.
+#
+# This must come before any apt install. The config is read each time the hook
+# runs, so it also covers needrestart arriving later as a dependency. The
+# conf.d directory is created first because copy does not make parents.
 - name: Ensure the needrestart config directory exists
   ansible.builtin.file:
     path: /etc/needrestart/conf.d

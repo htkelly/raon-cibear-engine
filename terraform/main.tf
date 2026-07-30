@@ -1,15 +1,10 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# Provisions the complete lab infrastructure:
-#   - A VPC with public and private subnets and an internet gateway
-#   - A gateway EC2 instance in the public subnet (WireGuard VPN + Guacamole)
-#   - Per-machine security groups and EC2 instances in the private subnet
-#
-# Lab machines sit in the private subnet with no direct internet route.
-# Students reach them through the gateway via WireGuard VPN or Guacamole.
-# Private IPs are assigned deterministically so the gateway's Guacamole config
-# (which references those IPs) stays stable across re-deploys.
+# Provisions the lab infrastructure: a VPC with public and private subnets, a
+# gateway instance running WireGuard and Guacamole, and one instance per lab
+# machine. Lab machines have no internet route and are reachable only through
+# the gateway.
 
 terraform {
   required_providers {
@@ -19,57 +14,37 @@ terraform {
     }
   }
 
-  # Remote state stored in S3, configured by cli.py at init time.
-  # This allows state to persist across terminal sessions and machines without
-  # committing it to the repository.
+  # Configured by cli.py at init time, so state persists across sessions
+  # without being committed.
   backend "s3" {}
 }
 
-# Region and credentials are picked up from the environment or ~/.aws config.
-# cli.py does not pass them explicitly so students can use standard AWS tooling.
+# Region and credentials come from the environment or ~/.aws config.
 provider "aws" {}
 
-# Discover available AZs at deploy time so subnets are never placed in an AZ
-# that doesn't support the required instance types (e.g. us-east-1e drops t3.micro).
-# Both subnets are placed in the same AZ — the first one returned alphabetically.
+# Resolved at deploy time so subnets never land in an AZ that lacks the
+# required instance types. Both subnets share the first AZ returned.
 data "aws_availability_zones" "available" {
   state = "available"
 }
 
 locals {
-  # Filter to only enabled machines. Disabled machines are tracked in the YAML
-  # for documentation purposes but are skipped by Terraform to avoid charges.
+  # Machines left in the lab YAML but disabled are skipped, not billed.
   enabled_machines     = { for m in var.lab.machines : m.name => m if m.enabled }
   enabled_machine_list = [for m in var.lab.machines : m if m.enabled]
 
-  # Assign deterministic private IPs starting at .10, in the order machines
-  # appear in the lab YAML. (The first four addresses in every AWS subnet are
-  # reserved, and .1 is the VPC router.)
-  #
-  # Every lab machine is in the private subnet — there is no per-machine subnet
-  # choice. The gateway is the only instance this project ever places in the
-  # public subnet, and isolating deliberately vulnerable machines from the
-  # internet is a stated requirement rather than a default (see CLAUDE.md's
-  # design principles). Segmentation *between* lab machines is expressed with
-  # `ingress_from` below, which is what a lab needing a multi-hop route uses.
+  # Deterministic private IPs from .10 upward, in lab YAML order, so the
+  # gateway's Guacamole config stays stable across re-deploys. (AWS reserves
+  # the first four addresses in every subnet.)
   machine_ips = {
     for idx, m in local.enabled_machine_list :
     m.name => cidrhost(var.lab.network.private_subnet_cidr, 10 + idx)
   }
 
-  # Lab machines are reachable from within the VPC — which in practice means
-  # from the gateway (Guacamole, and the WireGuard tunnel's masqueraded
-  # traffic) and from each other. Never from the internet: the private subnet
-  # has no route to or from it.
-  #
-  # A machine naming other machines in `ingress_from` narrows that further: it
-  # accepts traffic only from those machines' addresses. That is what lets a
-  # lab express segmentation *within* the private subnet — without it every
-  # machine can reach every other one, so a "pivot" through a jump host is
-  # something a student can simply skip. Note this necessarily excludes the
-  # gateway too, so a machine restricted this way has no working Guacamole
-  # connection and must declare guac_protocol "none"; reaching it is the
-  # exercise. cli.py rejects any other combination.
+  # By default a machine accepts traffic from anywhere in the VPC: the gateway
+  # and the other lab machines. Naming machines in `ingress_from` narrows it to
+  # just those, which is how a lab requires a pivot through a jump host. That
+  # excludes the gateway too, so such a machine must set guac_protocol "none".
   machine_ingress_cidrs = {
     for name, m in local.enabled_machines :
     name => length(m.ingress_from) > 0 ? [
@@ -88,8 +63,8 @@ resource "aws_vpc" "lab" {
 }
 
 resource "aws_internet_gateway" "lab" {
-  # Attached to the VPC so the public subnet can reach the internet.
-  # Private subnet machines have no route to this gateway.
+  # Reachable from the public subnet only; the private route table has no
+  # route to it.
   vpc_id = aws_vpc.lab.id
   tags   = { Name = var.lab.name }
 }
@@ -99,8 +74,8 @@ resource "aws_internet_gateway" "lab" {
 # ---------------------------------------------------------------------------
 
 resource "aws_subnet" "public" {
-  # The gateway lives here. map_public_ip_on_launch gives it an internet-
-  # reachable IP so students can reach WireGuard and Guacamole directly.
+  # The gateway lives here and needs an internet-reachable IP for WireGuard
+  # and Guacamole.
   vpc_id                  = aws_vpc.lab.id
   cidr_block              = var.lab.network.public_subnet_cidr
   availability_zone       = data.aws_availability_zones.available.names[0]
@@ -109,8 +84,7 @@ resource "aws_subnet" "public" {
 }
 
 resource "aws_subnet" "private" {
-  # Lab machines live here. No public IPs, no internet route.
-  # Machines are reachable only through the gateway (VPN or Guacamole proxy).
+  # Lab machines live here: no public IPs, no internet route.
   vpc_id            = aws_vpc.lab.id
   cidr_block        = var.lab.network.private_subnet_cidr
   availability_zone = data.aws_availability_zones.available.names[0]
@@ -136,9 +110,8 @@ resource "aws_route_table_association" "public" {
 }
 
 resource "aws_route_table" "private" {
-  # No default route. Private subnet machines cannot initiate outbound internet
-  # connections. This is intentional — machines use pre-baked AMIs so they do
-  # not need internet access after boot. A NAT gateway would be needed if they did.
+  # No default route, so lab machines cannot reach the internet. They run from
+  # pre-baked AMIs and need nothing after boot.
   vpc_id = aws_vpc.lab.id
   tags   = { Name = "${var.lab.name}-private" }
 }
@@ -182,8 +155,8 @@ resource "aws_security_group" "gateway" {
   }
 
   egress {
-    # Unrestricted outbound — the gateway must reach Docker Hub to pull
-    # Guacamole images and must forward WireGuard traffic into the VPC.
+    # The gateway pulls Guacamole images from Docker Hub and forwards
+    # WireGuard traffic into the VPC.
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
@@ -204,9 +177,8 @@ resource "aws_instance" "gateway" {
   vpc_security_group_ids = [aws_security_group.gateway.id]
   key_name               = var.lab.ssh_key_name
 
-  # source_dest_check must be disabled so the gateway can forward packets
-  # between the WireGuard tunnel (wg0) and the private subnet. AWS drops
-  # forwarded traffic by default when source/dest don't match the instance IP.
+  # Required to forward packets between the WireGuard tunnel and the private
+  # subnet; AWS drops forwarded traffic otherwise.
   source_dest_check = false
 
   user_data = templatefile("${path.module}/gateway-userdata.sh.tpl", {
@@ -224,8 +196,8 @@ resource "aws_instance" "gateway" {
     ]
   })
 
-  # Forces re-provisioning if WireGuard keys or machine config change, since
-  # user_data only runs automatically on first boot otherwise.
+  # user_data only runs on first boot, so changing keys or machines needs a
+  # replacement instance.
   user_data_replace_on_change = true
 
   tags = { Name = "${var.lab.name}-gateway" }
@@ -243,9 +215,7 @@ resource "aws_security_group" "machine" {
   vpc_id      = aws_vpc.lab.id
 
   dynamic "ingress" {
-    # Only open the ports declared for this machine in the lab YAML.
-    # Ingress is restricted to the VPC CIDR — machines are reachable only
-    # from the gateway or from other machines inside the VPC, not from the internet.
+    # Only the ports declared for this machine in the lab YAML.
     for_each = each.value.open_ports
     content {
       from_port   = ingress.value
@@ -272,16 +242,13 @@ resource "aws_instance" "machine" {
   instance_type = each.value.instance_type
   subnet_id     = aws_subnet.private.id
 
-  # Static private IPs make the Guacamole connection config stable — the
-  # gateway user_data references these IPs directly, so they must not change.
+  # Referenced directly by the gateway's Guacamole config, so it must be fixed.
   private_ip             = local.machine_ips[each.key]
   vpc_security_group_ids = [aws_security_group.machine[each.key].id]
   key_name               = var.lab.ssh_key_name
 
-  # Windows and Linux need entirely different boot scripts for the same job
-  # (deliver the Lab Password to the login user), so the os_family declared in
-  # the lab YAML selects between them. The Windows template is a <powershell>
-  # block; the Linux one is a shebang script cloud-init runs. See docs/adr/0019.
+  # Both templates do the same job — deliver the Lab Password to the login
+  # user — but Windows needs a PowerShell block and Linux a cloud-init script.
   user_data = each.value.os_family == "windows" ? templatefile(
     "${path.module}/machine-userdata.ps1.tpl", {
       lab_password = var.lab.lab_password
@@ -293,7 +260,7 @@ resource "aws_instance" "machine" {
       guac_protocol = each.value.guac_protocol
   })
 
-  # Ensures password and VNC setup re-runs if the password or protocol changes.
+  # Re-runs password and VNC setup when either changes.
   user_data_replace_on_change = true
 
   tags = { Name = "${var.lab.name}-${each.key}" }

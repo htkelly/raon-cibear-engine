@@ -1,10 +1,10 @@
 name: Capture and Share
 
-# Thin wrapper — see deploy.yml. Turns this lab's capturable machine(s) into
-# AMIs and shares them with the educator's grading account for marking.
+# Thin wrapper — see deploy.yml. Turns this lab's capturable machines into AMIs
+# and shares them with the grading account.
 #
-# Separate from destroy on purpose: capturing a checkpoint mid-exercise should
-# not require tearing the lab down. See the engine repo's docs/adr/0012.
+# Separate from destroy, so a checkpoint can be submitted mid-exercise without
+# tearing the lab down.
 on:
   workflow_dispatch:
 

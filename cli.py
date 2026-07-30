@@ -3,19 +3,17 @@
 # This file should not be considered as independent work by the student.
 #
 # CLI entry point for the raon-cibear engine.
-# Provides eight subcommands:
-#   new-lab      — scaffold a new Lab Repo from lab-generic.yaml
-#   build        — build custom lab machine AMIs using Packer + Ansible
+#   new-lab      — scaffold a new lab repo
+#   build        — build lab machine AMIs with Packer + Ansible
 #   share-image  — share a built AMI with another AWS account
-#   deploy       — provision lab infrastructure on AWS using Terraform
+#   deploy       — provision lab infrastructure with Terraform
 #   status       — print the current state of a deployed lab
-#   capture      — capture a student's machine into an AMI and share it for grading
+#   capture      — capture a machine into an AMI and share it for grading
 #   grade        — run a lab's grading checks against submitted AMIs
-#   destroy      — tear down all AWS resources created by deploy
+#   destroy      — tear down everything deploy created
 #
-# AWS credentials are picked up from the environment or ~/.aws config.
-# Terraform state is stored remotely in an S3 bucket created automatically,
-# with one state file per lab name so multiple lab definitions can coexist.
+# AWS credentials come from the environment or ~/.aws config. Terraform state
+# is kept in an S3 bucket created on first use, one state file per lab.
 
 import argparse
 import base64
@@ -42,44 +40,43 @@ LABS_DIR = os.path.join(os.path.dirname(__file__), "labs")
 PACKER_DIR = os.path.join(os.path.dirname(__file__), "packer")
 # Image manifests (one YAML per buildable image) plus the base-OS catalog.
 IMAGES_DIR = os.path.join(os.path.dirname(__file__), "images")
+# Instance type for the throwaway build instance, unrelated to the instance_type
+# a lab definition gives its machines — a build is minutes long and paid for by
+# the educator, so it trades a few cents for a much shorter wait. Non-burstable,
+# because a t3 exhausts its CPU credits partway through a large package install
+# and then crawls. Override per image in a manifest, or per run with
+# --instance-type.
+DEFAULT_BUILD_INSTANCE_TYPE = "c6a.large"
 BASE_OS_FILE = os.path.join(IMAGES_DIR, "base-os.yaml")
-# EFF's short wordlist #1, vendored verbatim — the source of Lab Password words.
+# EFF short wordlist #1, vendored verbatim — the Lab Password word source.
 WORDLIST_FILE = os.path.join(os.path.dirname(__file__), "wordlists", "eff_short_wordlist_1.txt")
-# Seed Lab Definition and repo scaffold that `cli.py new-lab` copies from.
-# See docs/adr/0017.
+# Seed lab definition and repo scaffold that `new-lab` copies from.
 GENERIC_LAB_FILE = os.path.join(os.path.dirname(__file__), "lab-generic.yaml")
 LAB_TEMPLATE_DIR = os.path.join(os.path.dirname(__file__), "lab-template")
-# terraform.tfvars.json is written by write_tfvars() and read by Terraform.
-# It is deleted by destroy() to avoid stale values on future deploys.
+# Written by deploy, read by Terraform, deleted by destroy.
 TFVARS_FILE = os.path.join(TERRAFORM_DIR, "terraform.tfvars.json")
-# Tracks which lab is currently deployed so status/destroy know which S3 state to load.
+# Which lab is currently deployed, so status and destroy know which state to load.
 CURRENT_LAB_FILE = os.path.join(os.path.dirname(__file__), ".current-lab")
-# Written by build, committed, read by deploy: image name -> AMI ID. Lab
-# definitions reference images by name so an AMI ID lives in exactly one
-# place rather than being copied into every lab that uses it. See ADR 0009.
+# Image name -> AMI ID. Written by build, committed, read by deploy.
 REGISTRY_FILE = os.path.join(os.path.dirname(__file__), "image-registry.yaml")
-# Which accounts each image has been shared with. Deliberately local and
-# gitignored: these are student AWS account IDs, and this repo is mirrored
-# into the student-facing template repo. See ADR 0010.
+# Which accounts each image has been shared with. Local and gitignored — it
+# holds student AWS account IDs.
 SHARING_STATE_FILE = os.path.join(os.path.dirname(__file__), ".image-sharing.json")
-# Machine-readable counterpart to the human-readable deploy output, uploaded as
-# a CI artifact and read by the deployer app.
+# Machine-readable copies of the deploy and capture output, for the deployer
+# app and CI artifact uploads.
 SUMMARY_FILE = os.path.join(os.path.dirname(__file__), "deploy-summary.json")
-# Same idea for capture: which Captured Images were made and where they went.
 CAPTURE_SUMMARY_FILE = os.path.join(os.path.dirname(__file__), "capture-summary.json")
-# Regenerated from the manifest's roles list on every build, then handed to
-# Packer's ansible provisioner. A build artefact, not source.
+# Regenerated from the manifest's roles list on every build. A build artefact.
 GENERATED_PLAYBOOK = os.path.join(PACKER_DIR, "ansible", ".build-playbook.yml")
-# Stand-in AMI used when destroy needs the Terraform variable populated but
-# does not care what it contains — destroy tears down what is in state.
+# Stand-in for destroy, which only needs the variable populated to tear down
+# whatever is already in state.
 PLACEHOLDER_AMI = "ami-00000000000000000"
 
 
 def generate_wireguard_keypair():
-    """Generate a fresh X25519 keypair for WireGuard, returned as base64 strings.
+    """Generate a fresh X25519 keypair for WireGuard, as base64 strings.
 
-    WireGuard uses Curve25519 keys. A new keypair is generated on every deploy
-    so VPN credentials are not reused across lab sessions.
+    A new keypair per deploy, so VPN credentials are never reused across labs.
     """
     private_key = X25519PrivateKey.generate()
     private_bytes = private_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
@@ -90,13 +87,8 @@ def generate_wireguard_keypair():
 def load_password_words():
     """Load the word list generate_lab_password() draws from.
 
-    EFF's short wordlist #1, vendored verbatim in wordlists/ — 1296 words of
-    3-5 characters each, designed for exactly this trade-off between entropy
-    and being typable by hand. See wordlists/README.md for the citation and
-    for why this replaced a hand-rolled list.
-
-    The file keeps EFF's original two-column format (dice roll, tab, word) so
-    it stays byte-identical to what EFF publishes; only the word is used here.
+    The file keeps EFF's published two-column format (dice roll, tab, word);
+    only the word is used. See wordlists/README.md for the citation.
     """
     if not os.path.exists(WORDLIST_FILE):
         print(f"Error: word list not found: {WORDLIST_FILE}", file=sys.stderr)
@@ -116,16 +108,11 @@ def load_password_words():
 def generate_lab_password():
     """Generate a fresh Lab Password: three words and a two-digit suffix.
 
-    Used as the shared secret across every machine in one Deployment (OS login,
-    VNC, RDP, and the Guacamole web login) — a passphrase rather than random hex
-    because students type this directly into several browser-rendered login
-    prompts, where copy/paste is often unreliable. See docs/adr/0001.
-
-    Three words from EFF's 1296-word list plus two digits is ~37.6 bits. The
-    hyphen separators also matter beyond readability: they make the passphrase
-    satisfy Windows' default local password-complexity policy, which wants
-    characters from three of four categories and would otherwise reject an
-    all-lowercase-plus-digits string (see terraform/machine-userdata.ps1.tpl).
+    One shared secret per deployment, used for OS login, VNC, RDP and the
+    Guacamole web login. A passphrase rather than random hex because students
+    type it into browser-rendered login prompts where paste is unreliable.
+    Roughly 37.6 bits, and the hyphens keep it acceptable to Windows' default
+    password-complexity policy.
     """
     words = load_password_words()
     chosen = [secrets.choice(words) for _ in range(3)]
@@ -133,12 +120,8 @@ def generate_lab_password():
     return "-".join(chosen) + f"-{suffix}"
 
 
-# Deployment IDs are used as filename components, and a WireGuard config's
-# filename becomes the tunnel's network interface name when imported — Linux
-# caps those at 15 characters. Lowercase alphanumerics only, and short enough
-# that "lab-<id>.conf" leaves room to spare. Digits and letters that are easy
-# to confuse when read back off a screen (0/o, 1/l) are excluded, since a
-# student may need to say or type this ID when asking for help.
+# Excludes characters that are easy to misread aloud or off a screen (0/o,
+# 1/l), since a student may need to quote this ID when asking for help.
 DEPLOYMENT_ID_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"
 DEPLOYMENT_ID_LENGTH = 8
 
@@ -146,13 +129,8 @@ DEPLOYMENT_ID_LENGTH = 8
 def generate_deployment_id():
     """Generate a fresh Deployment ID: a short random code identifying one deploy.
 
-    A lab name says which Lab Definition was deployed; it says nothing about
-    which run. This fills that gap, and is generated at the same point and in
-    the same way as the Lab Password. See docs/adr/0016.
-
-    Its first use is naming the WireGuard config file, but nothing about it is
-    WireGuard-specific — capture also uses it to name a Captured Image after
-    the Deployment the image came from.
+    Distinguishes one run of a lab from another. Used to name the WireGuard
+    config file and any images captured from the deployment.
     """
     return "".join(secrets.choice(DEPLOYMENT_ID_ALPHABET) for _ in range(DEPLOYMENT_ID_LENGTH))
 
@@ -160,16 +138,10 @@ def generate_deployment_id():
 def generate_build_password():
     """Generate the throwaway password Packer authenticates to a Windows build with.
 
-    Unlike the Lab Password this is never typed by a human — only Packer uses
-    it, over WinRM, for the lifetime of one build instance — so it is random
-    rather than a passphrase, with none of the typability trade-off ADR 0001
-    had to make.
-
-    Composed to satisfy Windows' default password-complexity policy explicitly
-    (upper, lower, digit and symbol all present) rather than hoping a random
-    string happens to contain all four: `net user` rejects a non-compliant
-    password, and it would do so inside user_data where the failure surfaces
-    only as an unexplained WinRM timeout several minutes later.
+    Never typed by a human, so it is random rather than a passphrase. Includes
+    an upper, a lower, a digit and a symbol explicitly: Windows rejects a
+    password failing its complexity policy, and it would do so inside user_data
+    where the only visible symptom is an unexplained WinRM timeout.
     """
     alphabet = string.ascii_letters + string.digits
     body = "".join(secrets.choice(alphabet) for _ in range(20))
@@ -185,12 +157,9 @@ def generate_build_password():
 def wireguard_config_filename(deployment_id):
     """Filename for a Deployment's WireGuard client config.
 
-    Deliberately does *not* include the lab name. A WireGuard client app names
-    the tunnel after the file, and Linux interface names cap at 15 characters —
-    "webapp-pentest" alone is already 14, so a "<lab-name>-<deployment-id>"
-    scheme (as first sketched in docs/adr/0016) could not fit. The Deployment ID
-    alone is what has to be unique; the lab name is recorded in
-    deploy-summary.json, which is where anything needing it should look.
+    A WireGuard client names the tunnel after the file, and Linux interface
+    names cap at 15 characters — hence no lab name here, only the Deployment
+    ID. The lab name is recorded in deploy-summary.json.
     """
     return f"lab-{deployment_id}.conf"
 
@@ -198,11 +167,9 @@ def wireguard_config_filename(deployment_id):
 def get_current_ip():
     """Return the student's current public IP as a /32 CIDR string.
 
-    Used to restrict gateway access to the student's IP only, so the VPN and
-    Guacamole ports are not exposed to the whole internet. Raises on failure
-    rather than falling back to a default CIDR — a failed deploy the caller
-    can retry is a far better outcome than silently guessing a gateway-access
-    restriction wrong, whichever direction that guess errs in.
+    Restricts gateway access to this IP, so the VPN and Guacamole ports are not
+    exposed to the whole internet. Raises on failure rather than falling back
+    to a default, so a lookup problem can never widen access silently.
     """
     try:
         ip = urllib.request.urlopen(
@@ -217,12 +184,9 @@ def get_current_ip():
 def validate_lab(lab):
     """Check that the lab YAML contains all required top-level keys.
 
-    ssh_key_name is intentionally not required: machine instances already use
-    password auth (the Lab Password) for SSH/VNC/RDP, so a key pair adds
-    nothing there. It only affects direct SSH access to the gateway itself
-    (a troubleshooting convenience, not part of the designed access path),
-    and requiring it would mean every Learner Lab student needs to create an
-    EC2 key pair before their first deploy.
+    ssh_key_name is optional: machines authenticate with the Lab Password, so a
+    key pair only affects direct SSH to the gateway, which is a troubleshooting
+    convenience rather than part of the normal access path.
     """
     for key in ("name", "gateway", "network", "machines"):
         if key not in lab:
@@ -237,13 +201,6 @@ def validate_lab(lab):
             print(f"Error: lab network missing required field: '{key}'", file=sys.stderr)
             sys.exit(1)
     for m in lab.get("machines", []):
-        # `subnet` used to be a per-machine choice of public or private. It was
-        # removed rather than defaulted: lab machines are frequently and
-        # deliberately vulnerable, isolating them from the internet is a stated
-        # requirement rather than a default, and an advisory constraint is one
-        # a lab can quietly break. A lab needing a machine reached only via
-        # another expresses that with `ingress_from`, which is what the public
-        # subnet was previously being used to approximate.
         if "subnet" in m:
             print(
                 f"Error: machine '{m['name']}' sets 'subnet', which is no longer a "
@@ -265,12 +222,9 @@ GUAC_PROTOCOLS = ("ssh", "vnc", "rdp", "none")
 def validate_topology(lab):
     """Check guac_protocol values and that ingress_from names real machines.
 
-    Both failure modes are quiet ones without this. A misspelled guac_protocol
-    silently produces a machine with no Guacamole connection at all — the
-    gateway template emits a block per known protocol and simply skips anything
-    else — and an ingress_from naming a machine that is absent or disabled only
-    surfaces as a Terraform key-lookup error long after the useful context is
-    gone.
+    Both mistakes are quiet otherwise: a misspelled protocol yields a machine
+    with no Guacamole connection, and a bad ingress_from surfaces only as an
+    opaque Terraform lookup error.
     """
     enabled = {m["name"] for m in lab.get("machines", []) if m.get("enabled", True)}
     for m in lab.get("machines", []):
@@ -300,9 +254,8 @@ def validate_topology(lab):
                     file=sys.stderr,
                 )
                 sys.exit(1)
-        # A machine reachable only from named peers is not reachable from the
-        # gateway, so Guacamole cannot connect to it. Catching this here stops a
-        # lab shipping a connection that is guaranteed to time out.
+        # Restricted machines are unreachable from the gateway, so a Guacamole
+        # connection for one would only ever time out.
         if sources and m.get("guac_protocol", "ssh") != "none":
             print(
                 f"Error: machine '{m['name']}' restricts ingress to "
@@ -315,20 +268,16 @@ def validate_topology(lab):
 
 
 def validate_capture(lab):
-    """Check the capture-and-grading fields hang together (docs/adr/0012, 0014).
+    """Check the capture-and-grading fields hang together.
 
-    Run as part of validate_lab, so an authoring mistake here surfaces at deploy
-    time rather than weeks later when a student first presses Capture — by which
-    point the deployment that was supposed to be submitted may be gone.
-
-    Every field involved is optional: a lab with nothing to submit declares no
-    capturable machines and never mentions a grading account.
+    Runs at deploy time so authoring mistakes surface before a student presses
+    Capture. Every field involved is optional — a lab with nothing to submit
+    declares no capturable machines and no grading account.
     """
     grading_account = lab.get("grading_account_id")
     if grading_account is not None:
-        # Quoting matters in YAML here: an unquoted 12-digit account ID with a
-        # leading zero is parsed as an integer and loses it. Checking the type
-        # catches that, which a regex on str(value) would silently accept.
+        # Must be a string: an unquoted account ID with a leading zero is
+        # parsed as an integer and loses it.
         if not isinstance(grading_account, str) or not (
             grading_account.isdigit() and len(grading_account) == 12
         ):
@@ -361,10 +310,8 @@ def validate_capture(lab):
                 )
                 sys.exit(1)
 
-    # A capturable machine with nowhere to send the image is the failure this
-    # ADR 0012 field exists to prevent, so it is an error rather than a warning:
-    # capture would otherwise appear to succeed while the educator received
-    # nothing, with no signal to either party that anything was wrong.
+    # Without this, capture would appear to succeed while the educator received
+    # nothing, with no signal to either party.
     if capturable and not grading_account:
         names = ", ".join(m["name"] for m in capturable)
         print(
@@ -379,10 +326,8 @@ def validate_capture(lab):
 def check_command(check):
     """The shell command of a grading_checks entry, or None if it has none.
 
-    An entry is either a bare command string or a mapping carrying `command`
-    plus an optional display `name`. Both forms are accepted for the same reason
-    an image manifest's `roles` list accepts both — the short form reads better
-    for the common case, and the mapping is there when a label is worth having.
+    An entry is either a bare command string, or a mapping with `command` and
+    an optional display `name`.
     """
     if isinstance(check, str):
         return check.strip() or None
@@ -402,11 +347,8 @@ def check_name(check, index):
 def validate_image_ref(spec, label):
     """Check that a gateway or machine names exactly one source for its AMI.
 
-    Three are allowed, in descending order of how often they should be used:
-    `image` (a lab image built from images/<name>.yaml and recorded in the
-    registry), `base_os` (a stock vendor image resolved fresh at deploy time,
-    for machines needing no customisation), and `ami_id` (a literal, kept as an
-    escape hatch). Requiring exactly one avoids ambiguity about which wins.
+    One of `image` (a lab image built from images/<name>.yaml), `base_os` (a
+    stock vendor image resolved at deploy time), or `ami_id` (a literal).
     """
     refs = [k for k in ("image", "base_os", "ami_id") if spec.get(k)]
     if len(refs) != 1:
@@ -510,26 +452,17 @@ def clear_current_lab():
 def write_tfvars(lab, amis, usernames, lab_password, deployment_id, gateway_allowed_cidrs, wg_server_private, wg_server_public, wg_client_private, wg_client_public):
     """Serialise the lab definition and generated keys to terraform.tfvars.json.
 
-    Terraform reads this file automatically because it matches the tfvars.json
-    naming convention. Using a structured JSON object as a single variable keeps
-    the Terraform variable interface clean — one variable for the whole lab.
-
-    `amis` maps machine name (and "__gateway__") to an already-resolved AMI ID,
-    so Terraform never sees an image name or a base OS — resolution is entirely
-    a cli.py concern and the Terraform interface is unchanged by ADR 0009.
-    `usernames` does the same for each machine's AMI login user, since that
-    also varies by base OS (e.g. "ubuntu" vs Debian's "admin") and boot-time
-    user_data needs to know it to set the shared lab password.
+    Terraform picks this file up automatically. `amis` maps each machine name
+    (plus "__gateway__") to a resolved AMI ID and `usernames` to its login user,
+    so Terraform never has to resolve an image name or base OS itself.
     """
     tfvars = {
         "lab": {
             "name": lab["name"],
             "ssh_key_name": lab.get("ssh_key_name"),
             "lab_password": lab_password,
-            # Passed through to Terraform (rather than kept only in cli.py) for
-            # the same reason as lab_password: it becomes a Terraform output, so
-            # "cli.py status" can re-derive the WireGuard config filename for a
-            # deploy that happened in an earlier session or on another machine.
+            # Becomes a Terraform output, so `status` can re-derive the
+            # WireGuard config filename in a later session.
             "deployment_id": deployment_id,
             "gateway_allowed_cidrs": gateway_allowed_cidrs,
             "wireguard_server_private_key": wg_server_private,
@@ -554,11 +487,9 @@ def write_tfvars(lab, amis, usernames, lab_password, deployment_id, gateway_allo
                     "instance_type": m["instance_type"],
                     "open_ports": [int(p) for p in m["open_ports"]],
                     "os_family": m.get("os_family", "linux"),
-                    # Default guac_protocol to rdp for Windows, ssh for everything else.
+                    # RDP for Windows, SSH for everything else.
                     "guac_protocol": m.get("guac_protocol", "rdp" if m.get("os_family") == "windows" else "ssh"),
-                    # Defaults to empty, meaning "use the subnet's default
-                    # ingress" — so a lab that says nothing about segmentation
-                    # behaves exactly as it did before this field existed.
+                    # Empty means the subnet's default ingress.
                     "ingress_from": list(m.get("ingress_from") or []),
                 }
                 for m in lab["machines"]
@@ -590,13 +521,8 @@ def run(cmd, check=True, capture_stderr=False):
 def terraform_init(bucket, region, lab_name):
     """Run terraform init with the S3 backend configured for the given lab.
 
-    Each lab gets its own state file at <lab-name>/terraform.tfstate so
-    multiple lab definitions can coexist in the same S3 bucket without
-    clobbering each other's state.
-
-    -reconfigure is used so init always applies the backend config from the
-    arguments rather than reading a potentially stale .terraform directory.
-    Output is suppressed on success to keep the CLI output clean.
+    Each lab gets its own state file at <lab-name>/terraform.tfstate, so
+    several labs can share one bucket without clobbering each other.
     """
     init = subprocess.run(
         [
@@ -618,9 +544,8 @@ def terraform_init(bucket, region, lab_name):
 def load_base_os_catalog():
     """Load the base-OS catalog: base OS name -> how to resolve and connect to it.
 
-    Keeps the vendor account ID, AMI name filter, communicator and login user in
-    one place instead of repeated per image, and is what makes adding an
-    operating system a data change rather than a new Packer template (ADR 0009).
+    Holds the vendor account ID, AMI name filter, communicator and login user
+    for each supported OS, so an image manifest only has to name one.
     """
     if not os.path.exists(BASE_OS_FILE):
         print(f"Error: base-OS catalog not found: {BASE_OS_FILE}", file=sys.stderr)
@@ -632,9 +557,8 @@ def load_base_os_catalog():
 def discover_images():
     """Discover buildable images by scanning images/ for manifests.
 
-    Every YAML file in images/ is an image manifest apart from the base-OS
-    catalog, so adding an image means adding a file — there is no list of
-    buildable images to keep in sync anywhere.
+    Every YAML file there is a manifest apart from the base-OS catalog, so
+    adding an image means adding a file and nothing else.
     """
     images = {}
     if not os.path.isdir(IMAGES_DIR):
@@ -662,14 +586,11 @@ def load_registry():
 REGISTRY_HEADER = """\
 # Image registry — GENERATED by `python cli.py build`. Do not edit by hand.
 #
-# Records which AMI each lab image currently resolves to. Lab definitions refer
-# to images by name (`image: lab-web`) and cli.py resolves them here at deploy
-# time, so an AMI ID is written down once rather than copied into every lab
-# that uses it. See docs/adr/0009.
+# Which AMI each lab image currently resolves to. Lab definitions refer to
+# images by name (`image: lab-web`) and deploy looks them up here.
 #
-# owner_account and region are recorded explicitly because an AMI ID is
-# meaningless without them: `cli.py deploy` uses them to explain access
-# failures rather than letting Terraform report a bare InvalidAMIID.NotFound.
+# owner_account and region are recorded because an AMI ID means nothing
+# without them; deploy uses both to explain access failures.
 
 """
 
@@ -684,9 +605,8 @@ def save_registry(registry):
 def load_sharing_state():
     """Load the record of which accounts each image has been shared with.
 
-    Kept out of the committed registry on purpose: these are student AWS
-    account IDs, and this repo is mirrored into the student-facing template
-    repo (ADR 0010). Only used to warn after a rebuild and to drive --reshare.
+    Used to warn after a rebuild and to drive --reshare. Kept out of the
+    committed registry because these are student AWS account IDs.
     """
     if not os.path.exists(SHARING_STATE_FILE):
         return {}
@@ -710,12 +630,9 @@ def role_display_name(role):
 def generate_playbook(image_name, manifest, path, windows=False):
     """Write the throwaway playbook Packer runs for one image build.
 
-    The manifest's roles list is written through verbatim: it is already
-    Ansible's own role syntax, including the mapping form for parameterised
-    roles, so nothing here has to interpret or translate it (ADR 0009).
-
-    `windows` changes two things that would otherwise fail on a Windows target:
-    privilege escalation, and the Debian-only cleanup task appended below.
+    The manifest's roles list is already Ansible's own role syntax, so it is
+    written through verbatim. `windows` drops privilege escalation and the
+    Debian-only cleanup task, neither of which works on a Windows target.
     """
     roles = manifest.get("roles") or []
     if not roles:
@@ -727,20 +644,12 @@ def generate_playbook(image_name, manifest, path, windows=False):
         "roles": roles,
     }
     if windows:
-        # No `become`. Packer connects as Administrator, which is already
-        # privileged, and Ansible's Windows become (runas) needs explicit
-        # configuration and fails outright without it — so a blanket become:
-        # true would break every Windows play rather than helping any.
-        #
-        # No apt cleanup either: the post_task below is Debian-only, and while
-        # its `when` guard would skip it, the guard evaluates a fact gathered
-        # from a Linux-shaped fact set. Omitting it entirely is clearer than
-        # relying on a conditional never to match.
+        # Packer already connects as Administrator, and Ansible's Windows
+        # become needs explicit configuration it does not have here.
         pass
     else:
         play["become"] = True
-        # Shared cleanup every Debian-family image wants. Guarded rather than
-        # unconditional so it stays harmless if a non-apt base OS is added.
+        # Guarded so it stays harmless if a non-apt base OS is added.
         play["post_tasks"] = [
             {
                 "name": "Clean apt cache",
@@ -772,9 +681,9 @@ def utc_now():
 def resolve_stock_ami(base_os, catalog, region):
     """Resolve the most recent vendor AMI for a base OS, or None if not found.
 
-    Lets a lab definition name a stock image (`base_os: ubuntu-22.04`) for
-    machines needing no customisation, instead of pinning an AMI ID that goes
-    stale as the vendor publishes updates and is wrong outside one region.
+    Lets a lab name a stock image (`base_os: ubuntu-22.04`) rather than pin an
+    AMI ID, which goes stale as the vendor publishes updates and is
+    region-specific.
     """
     base = catalog.get(base_os)
     if not base:
@@ -845,9 +754,7 @@ def resolve_lab_amis(lab, region, strict=True):
     amis = {"__gateway__": resolve(lab["gateway"], "gateway")}
     for m in lab["machines"]:
         if not m.get("enabled", True):
-            # Disabled machines are never launched, but Terraform still needs a
-            # value for them. Resolving properly would mean AWS lookups, and
-            # access warnings, for images nobody is going to use.
+            # Never launched, but Terraform still needs a value.
             amis[m["name"]] = PLACEHOLDER_AMI
             continue
         amis[m["name"]] = resolve(m, f"machine '{m['name']}'")
@@ -857,25 +764,14 @@ def resolve_lab_amis(lab, region, strict=True):
 def resolve_lab_usernames(lab, strict=True):
     """Resolve every machine's AMI login username from its image reference.
 
-    Purely local, unlike AMI resolution — the base-OS catalog and image
-    registry already say what login user was baked in at build time
-    (images/base-os.yaml's `username` field), so no AWS call is needed.
+    Entirely local: the base-OS catalog and the image registry already record
+    the login user baked in at build time. An `image:` reference reads its
+    base_os from the registry rather than the manifest, since manifests are
+    build-time inputs and are not shipped to the runner.
 
-    Reads an `image:` reference's base_os from the image *registry*, not the
-    manifest — the registry is deploy-time data (copied to the student-facing
-    runner repo), while manifests are build-time-only inputs that are
-    deliberately not shipped there (SETUP.md). Reading the manifest instead
-    broke deploys on the runner: the machine's base_os silently resolved to
-    None because the manifest simply wasn't present.
-
-    A machine pinned to a raw `ami_id` bypasses both `image` and `base_os`,
-    so there's no catalog entry to look a username up in — that has to be
-    supplied explicitly as a `username` field alongside `ami_id`, and this
-    fails rather than guessing, since a wrong guess only surfaces as a failed
-    login at boot with no direct console access to debug it from. strict=False
-    mirrors resolve_lab_amis: destroy needs *a* value to populate the
-    Terraform variable, not a *correct* one, since it tears down whatever is
-    in state regardless.
+    A machine pinned to a raw `ami_id` has no catalog entry to look up, so it
+    must supply a `username` field alongside. Guessing is not an option — a
+    wrong login user surfaces only as a failed login with no console to debug.
     """
     catalog = load_base_os_catalog()
     registry = load_registry()
@@ -916,9 +812,7 @@ def resolve_lab_usernames(lab, strict=True):
     usernames = {"__gateway__": resolve(lab["gateway"], "gateway")}
     for m in lab["machines"]:
         if not m.get("enabled", True):
-            # Mirrors resolve_lab_amis: a disabled machine never boots, so its
-            # image reference (however broken, e.g. windows-2022 pre-catalog)
-            # doesn't need to resolve to anything real.
+            # Never boots, so this only has to be present, not correct.
             usernames[m["name"]] = "ubuntu"
             continue
         usernames[m["name"]] = resolve(m, f"machine '{m['name']}'")
@@ -928,10 +822,8 @@ def resolve_lab_usernames(lab, strict=True):
 def preflight_image_access(amis, registry, region):
     """Warn if any resolved AMI is unreachable with the current credentials.
 
-    Warns rather than fails on purpose. Once images are pre-shared to a cohort
-    the deploying account is deliberately *not* the owning account, so a
-    mismatch is the expected state and a hard failure would block the very
-    path this is meant to support (ADR 0009).
+    A warning rather than an error: when images are shared to a cohort, the
+    deploying account is not the owning account, which is the normal case.
     """
     ami_ids = sorted({a for a in amis.values() if a and a != PLACEHOLDER_AMI})
     if not ami_ids:
@@ -940,8 +832,8 @@ def preflight_image_access(amis, registry, region):
     try:
         found = {i["ImageId"] for i in ec2.describe_images(ImageIds=ami_ids)["Images"]}
     except ClientError:
-        # describe_images rejects the whole call if any single ID is
-        # inaccessible, so fall back to one call each to name the offender.
+        # One inaccessible ID fails the whole batch, so retry individually to
+        # name the offender.
         found = set()
         for ami_id in ami_ids:
             try:
@@ -974,14 +866,11 @@ LAB_NAME_PLACEHOLDER = "__LAB_NAME__"
 def validate_lab_name(name):
     """Check a new lab's name is usable as a repo name, a filename, and a tag.
 
-    Rejected rather than sanitised: a name silently changed out from under the
-    educator would then disagree with whatever they typed into the deployer's
-    ?lab= URL parameter, and that mismatch surfaces much later as a confusing
-    "lab definition not found" during a student's deploy.
+    Bad names are rejected rather than silently corrected, so the name stays
+    the one the educator will type into the deployer's ?lab= parameter.
 
-    Note the name carries no "-lab" suffix — the lab is `pivoting`, not
-    `pivoting-lab`. The lab- marker lives in the repo name prefix instead.
-    See docs/adr/0018.
+    The name carries no "lab" prefix or suffix — the lab is `pivoting`, and the
+    repo is `raon-cibear-lab-pivoting`.
     """
     if not name or not all(c.isalnum() or c == "-" for c in name):
         print(f"Error: lab name '{name}' must contain only letters, digits, and hyphens.",
@@ -997,23 +886,17 @@ def validate_lab_name(name):
     if name.endswith("-lab") or name.startswith("lab-"):
         print(f"Error: lab name '{name}' should not carry a 'lab' prefix or suffix — the "
               f"repo is named raon-cibear-lab-{name.removeprefix('lab-').removesuffix('-lab')} "
-              f"and the marker lives there. See docs/adr/0018.", file=sys.stderr)
+              f"and the marker lives there.", file=sys.stderr)
         sys.exit(1)
 
 
 def cmd_new_lab(args):
     """Scaffold a new Lab Repo on disk from lab-generic.yaml and lab-template/.
 
-    Creates a complete, independent repo directory — one Lab Definition plus the
-    thin workflows that call this engine's reusable ones — for the educator to
-    push wherever they want. It deliberately does not touch GitHub: creating a
-    remote repo is an outward-facing, hard-to-undo action, and doing it from a
-    scaffolding command would mean `new-lab` could not be safely re-run or
-    experimented with. See docs/adr/0017.
-
-    There is no central labs/ copy of the result. One lab, one repo — this
-    project has twice had to fix a manual-sync trap (ADR 0007, ADR 0013) and
-    does not need a third.
+    Writes a complete, independent repo directory — one lab definition plus the
+    workflows that call this engine's reusable ones — for the educator to push
+    wherever they want. Local only: nothing is created on GitHub, so this can
+    be re-run and experimented with freely.
     """
     validate_lab_name(args.name)
 
@@ -1023,11 +906,7 @@ def cmd_new_lab(args):
             sys.exit(1)
 
     repo_name = f"raon-cibear-lab-{args.name}"
-    # The folder is lab-<name> while the GitHub repo is raon-cibear-lab-<name>.
-    # The prefix earns its keep on GitHub, where every project repo shares one
-    # flat namespace; inside the hub working directory everything is already
-    # raon-cibear, so repeating it in every sibling folder name is noise. The
-    # hub's .gitignore lists these folders by the short name.
+    # The folder is lab-<name>; only the GitHub repo carries the full prefix.
     dir_name = f"lab-{args.name}"
     parent = os.path.abspath(args.path) if args.path else os.path.dirname(os.path.abspath(
         os.path.dirname(__file__)))
@@ -1044,9 +923,7 @@ def cmd_new_lab(args):
     def substitute(text):
         return text.replace(LAB_NAME_PLACEHOLDER, args.name)
 
-    # Copy the template tree, substituting the lab name into every file. All of
-    # them are small text files, so this is a read-transform-write rather than a
-    # copy followed by an edit pass.
+    # Copy the template tree, substituting the lab name into every file.
     written = []
     for root, _dirs, files in os.walk(LAB_TEMPLATE_DIR):
         relative = os.path.relpath(root, LAB_TEMPLATE_DIR)
@@ -1068,9 +945,8 @@ def cmd_new_lab(args):
         f.write(lab_yaml)
     written.append(os.path.relpath(lab_path, target))
 
-    # git init only — no commit, no remote, no push. The scaffold is left as
-    # unstaged changes so the educator can read the diff before it becomes
-    # history, and choose their own remote.
+    # git init only — no commit, no remote, no push, so the scaffold can be
+    # read over before it becomes history.
     git_initialised = False
     if shutil.which("git"):
         result = subprocess.run(
@@ -1099,10 +975,13 @@ def cmd_new_lab(args):
 def cmd_build(args):
     """Build one or all lab images with Packer + Ansible.
 
-    Every image goes through the same generic Packer template; what differs
-    between them lives entirely in the image manifest and the base-OS catalog.
-    The resulting AMI ID is written to the image registry, so lab definitions
-    never need editing after a build (ADR 0009).
+    Every image goes through the same Packer template; what differs between
+    them lives in the image manifest and the base-OS catalog. The resulting AMI
+    ID goes into the image registry, so labs need no editing after a build.
+
+    The build instance is sized independently of the lab machines that will
+    later run the image: --instance-type, else the manifest, else
+    DEFAULT_BUILD_INSTANCE_TYPE.
     """
     images = discover_images()
     if not images:
@@ -1146,39 +1025,42 @@ def cmd_build(args):
     packer_manifest = os.path.join(PACKER_DIR, "manifest.json")
     results = {}
 
-    # Narrow Packer's temporary security group to this machine. Packer's own
-    # default opens the communicator's port to 0.0.0.0/0 for the life of the
-    # build, which for a Windows build means an unencrypted WinRM listener with
-    # Basic auth enabled, reachable by anyone. Detected once rather than per
-    # image so a multi-image build makes one call.
+    # Packer would otherwise open the build instance's SSH or WinRM port to
+    # 0.0.0.0/0 for the life of the build.
     build_cidr = get_current_ip()
     print(f"Restricting build instance access to {build_cidr}")
 
     for name in to_build:
         manifest = images[name]
         base = catalog[manifest["base_os"]]
-        # The communicator recorded in the base-OS catalog is what decides
-        # whether this is a Windows build — it is already the field that says
-        # how Packer connects, so nothing new has to be authored per image.
+        # The base OS's communicator decides which build path this is.
         windows = base.get("communicator", "ssh") == "winrm"
         generate_playbook(name, manifest, GENERATED_PLAYBOOK, windows=windows)
 
-        # Remove any manifest from a previous build so a Packer failure can't
-        # leave a stale AMI ID to be misread as this build's result.
+        # Clear any previous manifest, so a failed build cannot leave a stale
+        # AMI ID to be misread as this build's result.
         if os.path.exists(packer_manifest):
             os.remove(packer_manifest)
 
         source = "amazon-ebs.windows" if windows else "amazon-ebs.linux"
         build_env = dict(os.environ)
         if windows:
-            # Passed through the environment rather than as a -var, so the
-            # build password never appears in the process list. Fresh per
-            # build, and destroyed by sysprep before the AMI is captured.
+            # Passed by environment, not -var, to keep it out of the process
+            # list. Fresh per build, and destroyed by sysprep before capture.
             build_env["PKR_VAR_winrm_password"] = generate_build_password()
+
+        # --instance-type wins over the manifest, so a slow build can be retried
+        # on something larger without editing the image.
+        build_instance_type = (
+            args.instance_type
+            or manifest.get("instance_type")
+            or DEFAULT_BUILD_INSTANCE_TYPE
+        )
 
         roles = ", ".join(role_display_name(r) for r in manifest["roles"])
         duration = "30-45 minutes" if windows else "15-20 minutes"
-        print(f"\nBuilding {name} — {manifest['base_os']}, roles: {roles} ({duration})\n")
+        print(f"\nBuilding {name} — {manifest['base_os']}, roles: {roles} "
+              f"on {build_instance_type} ({duration})\n")
         result = subprocess.run(
             [
                 "packer", "build",
@@ -1189,7 +1071,7 @@ def cmd_build(args):
                 "-var", f"base_ami_owner={base['owner']}",
                 "-var", f"base_ami_filter={base['filter']}",
                 "-var", f"username={base['username']}",
-                "-var", f"instance_type={manifest.get('instance_type', 't3.micro')}",
+                "-var", f"instance_type={build_instance_type}",
                 "-var", f"root_device_name={base['root_device_name']}",
                 "-var", f"root_volume_size_gb={manifest.get('root_volume_size_gb', 8)}",
                 "-var", f"playbook_file={GENERATED_PLAYBOOK}",
@@ -1229,10 +1111,8 @@ def cmd_build(args):
         if previous and previous != ami_id and shared_with:
             stale.append((name, shared_with))
 
-    # A rebuild mints a brand-new AMI shared with nobody, so a cohort that
-    # could deploy yesterday breaks today with a bare InvalidAMIID.NotFound.
-    # Resharing stays opt-in: granting other accounts launch access should be
-    # deliberate, not a side effect of building an image (ADR 0010).
+    # A rebuild mints a new AMI shared with nobody, so a cohort that could
+    # deploy yesterday breaks today. Resharing stays opt-in.
     if stale:
         print()
         for name, accounts in stale:
@@ -1255,12 +1135,8 @@ def cmd_build(args):
 def share_ami_with_account(ec2, ami_id, account_id, snapshot_ids):
     """Grant one account launch access to one AMI and its backing snapshots.
 
-    Snapshot access is granted alongside the AMI because launch permission on
-    its own is not enough — the target account cannot launch without
-    createVolumePermission on the backing EBS snapshot(s) too. That pairing is
-    the whole reason this is a named function rather than a bare API call: it is
-    the step that is easy to half-do, and both callers (cli.py share-image for
-    Lab Images, cli.py capture for Captured Images) need it done the same way.
+    Both halves are required: launch permission alone is not enough without
+    createVolumePermission on the backing EBS snapshots.
     """
     ec2.modify_image_attribute(
         ImageId=ami_id,
@@ -1283,13 +1159,8 @@ def ami_snapshot_ids(image):
 def share_image_with_accounts(image_name, registry, account_ids, sharing):
     """Grant launch access on one image's AMI and its snapshots to each account.
 
-    Snapshot access is granted alongside the AMI because launch permission on
-    its own is not enough — the target account cannot launch without
-    createVolumePermission on the backing EBS snapshot(s) too.
-
     Returns (successes, [(account_id, message), ...]) and records what was
-    shared in `sharing`. A failure on one account does not stop the rest: a
-    single malformed ID must not abort a whole cohort (ADR 0010).
+    shared in `sharing`. One bad account ID does not abort the rest of a cohort.
     """
     entry = registry.get("images", {}).get(image_name) or {}
     ami_id = entry.get("ami_id")
@@ -1304,8 +1175,8 @@ def share_image_with_accounts(image_name, registry, account_ids, sharing):
         return 0, [(None, f"could not read {ami_id} for '{image_name}': {e}")]
     snapshot_ids = ami_snapshot_ids(image)
 
-    # Sharing state is per-AMI: if this image has been rebuilt since the last
-    # share, previously-shared accounts do not carry over to the new AMI.
+    # Per-AMI: a rebuild since the last share means those accounts do not
+    # carry over to the new AMI.
     record = sharing.setdefault(image_name, {"ami_id": ami_id, "accounts": []})
     if record.get("ami_id") != ami_id:
         record["ami_id"] = ami_id
@@ -1328,8 +1199,7 @@ def collect_account_ids(args):
     """Read target account IDs from --account-id or a cohort file.
 
     The cohort file is one 12-digit AWS account ID per line, '#' starting a
-    comment. It is gitignored: it identifies individual students, and this
-    repo is mirrored into the student-facing template repo (ADR 0010).
+    comment. It is gitignored, since it identifies individual students.
     """
     if args.account_id:
         return [args.account_id]
@@ -1357,9 +1227,8 @@ def cmd_share_image(args):
     """Share built lab images with one account or a whole cohort.
 
     Educator to student: pre-share every image to each student's AWS account
-    before they deploy, since nothing in the self-service flow can do it
-    automatically (ADR 0010). Student to educator: the same command with a
-    single --account-id shares a captured image back for grading.
+    before they deploy. Student to educator: the same command with a single
+    --account-id shares a captured image back for grading.
     """
     registry = load_registry()
     if not registry.get("images"):
@@ -1457,9 +1326,8 @@ def cmd_deploy(args):
 def terraform_outputs():
     """Read `terraform output -json` as a dict, or None if there is nothing there.
 
-    Returns None for every flavour of "no deploy to read" — a failed command,
-    empty output, unparseable output, or an empty object — so callers can treat
-    the absence of a deployment as one case rather than four.
+    None covers every form of "nothing deployed": failed command, empty or
+    unparseable output, or an empty object.
     """
     result = subprocess.run(
         ["terraform", "output", "-json"],
@@ -1501,29 +1369,19 @@ def cmd_destroy(args):
     config doesn't persist. The S3 state bucket is retained — it can be
     reused by future deploys.
     """
-    # --lab overrides the locally tracked current lab. Needed in CI: each
-    # workflow run is a fresh checkout, so .current-lab (gitignored, never
-    # committed) never exists there — the lab name must be passed explicitly.
+    # --lab overrides the tracked current lab. Required in CI, where each run
+    # is a fresh checkout and .current-lab does not exist.
     lab_name = args.lab or get_current_lab()
     if not lab_name:
         print("No lab is currently deployed.")
         return
 
-    # terraform destroy still needs a value for the required "lab" variable to
-    # evaluate the config's for_each expressions, even though it doesn't need
-    # the original deploy's actual secrets — destroy tears down whatever's in
-    # state regardless of these values, it doesn't diff them the way apply
-    # does. Locally this "worked" by accident because terraform.tfvars.json
-    # from the last deploy was still on disk; a fresh CI checkout never has
-    # one. Placeholder values are safe here since the machine list (which
-    # does need to match state's for_each keys) comes from the unchanged lab
-    # YAML, not from these secrets.
+    # Terraform needs the "lab" variable populated to evaluate for_each, but
+    # destroy tears down whatever is in state regardless of these values — so
+    # the secrets and AMI IDs below are placeholders. The machine list, which
+    # does have to match state, comes from the lab YAML.
     lab = load_lab(lab_name)
     bucket, region = ensure_state_bucket()
-    # Image references still have to resolve to something for Terraform to
-    # evaluate for_each, but destroy removes whatever is in state regardless of
-    # the value — so an image that was never built, or a stock AMI lookup that
-    # fails, degrades to a placeholder rather than blocking teardown.
     amis, _ = resolve_lab_amis(lab, region, strict=False)
     usernames = resolve_lab_usernames(lab, strict=False)
     write_tfvars(
@@ -1545,11 +1403,8 @@ def cmd_destroy(args):
     run(["terraform", "destroy", "-auto-approve"], capture_stderr=True)
     if os.path.exists(TFVARS_FILE):
         os.remove(TFVARS_FILE)
-    # Remove the destroyed Deployment's WireGuard config before the summary that
-    # names it — its keys and gateway endpoint are dead now, and leaving it on
-    # disk means a directory that accumulates one stale tunnel file per deploy.
-    # Read the name from the summary rather than globbing, so this can only ever
-    # delete the file this deploy wrote.
+    # The tunnel's keys and endpoint are dead now. The filename comes from the
+    # summary rather than a glob, so only this deploy's config is removed.
     try:
         with open(SUMMARY_FILE) as f:
             conf_name = json.load(f).get("wireguard_config_file")
@@ -1567,26 +1422,22 @@ def cmd_destroy(args):
 
 
 def capturable_machines(lab):
-    """Enabled machines in a Lab Definition marked `capturable: true`.
+    """Enabled machines in a lab definition marked `capturable: true`.
 
-    Disabled machines are excluded because there is no running instance to
-    capture — a machine authored `enabled: false` was never deployed.
+    Disabled machines were never deployed, so there is nothing to capture.
     """
     return [m for m in lab.get("machines", []) if m.get("capturable") and m.get("enabled", True)]
 
 
 def cmd_capture(args):
-    """Capture capturable machines into Captured Images and share them for grading.
+    """Capture capturable machines into images and share them for grading.
 
-    A Captured Image is a one-off AMI of a Student's own, possibly-modified
-    machine, shared once to the Grading Account named in the Lab Definition. It
-    is deliberately *not* added to image-registry.yaml: it is a submission, not a
-    reusable Lab Image. See docs/adr/0012.
+    A captured image is a one-off AMI of the student's own machine, shared once
+    with the grading account named in the lab definition. It is a submission
+    rather than a reusable lab image, so it never enters the image registry.
 
-    Deliberately a separate action from destroy — a Student may want to submit a
-    checkpoint mid-exercise without tearing the lab down, and folding capture
-    into destroy would slow the common case (cleaning up) for the sake of the
-    rarer one (submitting).
+    Separate from destroy, so a checkpoint can be submitted mid-exercise
+    without tearing the lab down.
     """
     lab_name = args.lab or get_current_lab()
     if not lab_name:
@@ -1642,9 +1493,8 @@ def cmd_capture(args):
             print(f"  {name}: SKIPPED — {entry['error']}", file=sys.stderr)
             continue
 
-        # The Deployment ID is what makes this name unique. Without it, a student
-        # capturing the same machine from a second deployment would collide with
-        # their own earlier submission (AMI names must be unique per account).
+        # AMI names are unique per account, so the deployment ID keeps a second
+        # capture of the same machine from colliding with the first.
         ami_name = f"capture-{lab_name}-{name}-{deployment_id}-{stamp}"
         entry["ami_name"] = ami_name
 
@@ -1657,11 +1507,9 @@ def cmd_capture(args):
                     f"Captured Image of machine '{name}' from lab '{lab_name}', "
                     f"deployment {deployment_id}."
                 ),
-                # AWS reboots the instance by default so the snapshot is
-                # filesystem-consistent. --no-reboot trades that guarantee for
-                # not interrupting a student mid-exercise; the default keeps the
-                # guarantee, because a submission that can't be read reliably is
-                # worse than a lab session briefly interrupted.
+                # AWS reboots by default so the snapshot is filesystem-
+                # consistent. --no-reboot skips that at the cost of the
+                # guarantee.
                 NoReboot=args.no_reboot,
                 TagSpecifications=[{
                     "ResourceType": "image",
@@ -1679,9 +1527,8 @@ def cmd_capture(args):
             print(f"  {name}: {ami_id} — waiting for it to become available "
                   f"(this usually takes several minutes)...")
 
-            # Wait before sharing so a reported success means the educator can
-            # actually launch it. Snapshot IDs also have to be readable to grant
-            # createVolumePermission, which share_ami_with_account needs.
+            # Wait before sharing, so a reported success means the educator can
+            # actually launch it, and the snapshot IDs are readable.
             waiter = ec2.get_waiter("image_available")
             waiter.wait(ImageIds=[ami_id], WaiterConfig={"Delay": 15, "MaxAttempts": 80})
 
@@ -1690,8 +1537,7 @@ def cmd_capture(args):
             entry["shared_with"] = grading_account
             print(f"  {name}: shared with {grading_account}")
         except (ClientError, BotoCoreError, IndexError) as e:
-            # One machine failing must not abandon the others — same reasoning as
-            # cmd_share_image tolerating one bad account in a cohort.
+            # One machine failing must not abandon the others.
             entry["error"] = str(e)
             print(f"  {name}: FAILED — {e}", file=sys.stderr)
 
@@ -1709,7 +1555,7 @@ def cmd_capture(args):
     for c in captured:
         state = f"shared with {c['shared_with']}" if c["shared_with"] else f"FAILED: {c['error']}"
         print(f"  {c['machine']}: {c['ami_id'] or '-'} — {state}")
-    print("\nCaptured Images are not deleted by 'cli.py destroy' — a submission has to "
+    print("\nCaptured images are not deleted by 'cli.py destroy' — a submission has to "
           "outlive the lab it came from.")
     if len(shared) != len(captured):
         sys.exit(1)
@@ -1718,12 +1564,9 @@ def cmd_capture(args):
 def read_submissions(path):
     """Read the grading submissions list: one "<ami-id> <student-identifier>" per line.
 
-    Gitignored, for the same reason as the cohort file in ADR 0010 — it
-    identifies individual students by pairing them with their submitted work.
-
-    The student identifier is free text (the rest of the line) so an educator can
-    use whatever their institution actually gives them — a matriculation number,
-    an email, a name — without this tool imposing a format on it.
+    Gitignored, since it pairs individual students with their submitted work.
+    The identifier is free text — a matriculation number, an email, a name —
+    so no format is imposed on it.
     """
     if not os.path.exists(path):
         print(f"Error: submissions file not found: {path}", file=sys.stderr)
@@ -1750,9 +1593,9 @@ def read_submissions(path):
 def grading_target_machine(lab, requested):
     """Pick which machine's grading_checks a submission should be graded against.
 
-    A submission is one AMI, but a Lab Definition may mark more than one machine
-    capturable — in which case the tool cannot tell which one a given AMI came
-    from and asks rather than guessing at a student's grade.
+    A submission is one AMI, but a lab may mark several machines capturable. In
+    that case which machine an AMI came from is ambiguous, so --machine is
+    required rather than guessed at.
     """
     targets = capturable_machines(lab)
     if requested:
@@ -1779,10 +1622,9 @@ def grading_target_machine(lab, requested):
 def default_subnet_id(ec2):
     """A subnet in the account's default VPC, for launching a graded instance into.
 
-    Grading runs in the educator's own account, on a throwaway instance that
-    exists for a couple of minutes. Using the default VPC keeps that from
-    requiring any provisioned networking of its own — deliberately unlike a
-    Deployment, which builds its own VPC precisely so lab machines are isolated.
+    Grading runs in the educator's own account on a throwaway instance that
+    lives for a couple of minutes, so the default VPC saves provisioning any
+    networking of its own.
     """
     subnets = ec2.describe_subnets(
         Filters=[{"Name": "default-for-az", "Values": ["true"]}]
@@ -1798,10 +1640,9 @@ def default_subnet_id(ec2):
 def wait_for_ssh(host, port=22, timeout=300):
     """Block until a TCP connect to the SSH port succeeds, or the timeout expires.
 
-    An instance reaching "running" only means the hypervisor started it; sshd
-    inside the guest comes up later. Polling the port is what distinguishes "the
-    check failed" from "we asked too early", which otherwise looks identical in
-    a pass/fail table.
+    "running" only means the hypervisor started the instance; sshd comes up
+    later. Without this, asking too early is indistinguishable from a failed
+    check in the results table.
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -1816,9 +1657,8 @@ def wait_for_ssh(host, port=22, timeout=300):
 def run_grading_checks(machine, host, username, key_file):
     """Run each of a machine's grading_checks over SSH. Pass iff the command exits 0.
 
-    Exit code is the entire contract, and the tool never inspects what a command
-    actually does — that is what lets grading logic live wholly in the Lab
-    Definition, with no lab-specific code here. See docs/adr/0014.
+    Exit code is the whole contract; the command itself is never inspected. All
+    grading logic therefore lives in the lab definition, not in this tool.
     """
     results = []
     for index, check in enumerate(machine.get("grading_checks") or []):
@@ -1828,10 +1668,8 @@ def run_grading_checks(machine, host, username, key_file):
             [
                 "ssh",
                 "-i", key_file,
-                # The instance is brand new and single-use, so there is no known
-                # host key to compare against and nothing is gained by recording
-                # one. Writing to /dev/null keeps these throwaway hosts out of
-                # the educator's real known_hosts file.
+                # Single-use instance: no host key to compare against, and no
+                # reason to leave one in the educator's known_hosts.
                 "-o", "StrictHostKeyChecking=no",
                 "-o", "UserKnownHostsFile=/dev/null",
                 "-o", "LogLevel=ERROR",
@@ -1855,11 +1693,10 @@ def run_grading_checks(machine, host, username, key_file):
 
 
 def grade_one_submission(ec2, ami_id, student, machine, username, args, subnet_id, security_group_id):
-    """Launch one Captured Image, run its checks, and tear the instance back down.
+    """Launch one captured image, run its checks, and tear the instance down.
 
-    Always terminates what it launched, including on failure — a grading run over
-    a whole cohort must not leave a trail of billed instances behind if a
-    submission misbehaves.
+    Always terminates what it launched, including on failure, so a cohort-wide
+    run cannot leave billed instances behind.
     """
     instance_id = None
     try:
@@ -1873,8 +1710,8 @@ def grade_one_submission(ec2, ami_id, student, machine, username, args, subnet_i
                 "DeviceIndex": 0,
                 "SubnetId": subnet_id,
                 "Groups": [security_group_id],
-                # A public IP is how the educator's machine reaches it to run the
-                # checks over SSH. The security group restricts who that can be.
+                # How the educator's machine reaches it over SSH; the security
+                # group restricts that to one address.
                 "AssociatePublicIpAddress": True,
                 "DeleteOnTermination": True,
             }],
@@ -1910,23 +1747,19 @@ def grade_one_submission(ec2, ami_id, student, machine, username, args, subnet_i
                     InstanceIds=[instance_id], WaiterConfig={"Delay": 15, "MaxAttempts": 40}
                 )
             except (ClientError, BotoCoreError) as e:
-                # Report loudly rather than swallow: a leaked instance costs money
-                # and the educator is the only one who can clean it up.
+                # A leaked instance costs money and only the educator can clean
+                # it up, so this is never swallowed.
                 print(f"    WARNING: could not terminate {instance_id} — terminate it "
                       f"manually. ({e})", file=sys.stderr)
 
 
 def cmd_grade(args):
-    """Grade a batch of Captured Images against a lab's declared grading_checks.
+    """Grade a batch of captured images against a lab's declared grading_checks.
 
-    Each submission is launched as a short-lived instance in the educator's own
-    account, authenticated with the educator's own EC2 keypair rather than the
-    student's Lab Password — which is generated per-deployment and which the
-    educator has no reliable way to know. Checks run over SSH; a zero exit code
-    is a pass. See docs/adr/0014.
-
-    One submission failing does not abort the run, so a whole cohort's results
-    still arrive when a single image is broken (precedent: cmd_share_image).
+    Each submission runs as a short-lived instance in the educator's account,
+    authenticated with the educator's own EC2 keypair — the student's Lab
+    Password is per-deployment and unknown here. Checks run over SSH and a zero
+    exit code is a pass. One broken submission does not abort the run.
     """
     lab = load_lab(args.lab)
     validate_lab(lab)
@@ -1952,9 +1785,8 @@ def cmd_grade(args):
     validate_key_pair(args.key_name, region)
     subnet_id = default_subnet_id(ec2)
 
-    # Restricted to the machine running grading, not 0.0.0.0/0 — these instances
-    # boot from student-modified images and are deliberately not exposed further
-    # than the one host that has to reach them.
+    # These instances boot from student-modified images, so SSH is opened only
+    # to the host running grading.
     allowed_cidr = args.allowed_cidr or get_current_ip()
     group_name = f"raon-cibear-grading-{generate_deployment_id()}"
     print(f"Grading {len(submissions)} submission(s) of lab '{args.lab}' "
@@ -2051,13 +1883,10 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
     skipped = outputs.get("skipped_machines", {}).get("value", [])
     key_name = outputs.get("ssh_key_name", {}).get("value")
 
-    # On a fresh deploy the password is available directly; on status it is
-    # read from the sensitive Terraform output (terraform output -json includes
-    # sensitive values, unlike plain "terraform output").
+    # Passed in directly on a fresh deploy; on status, read back from the
+    # Terraform output, which `-json` includes even for sensitive values.
     if lab_password is None:
         lab_password = outputs.get("lab_password", {}).get("value", "n/a")
-    # Same treatment as lab_password — on status this comes back from Terraform
-    # state, so the config filename stays stable across sessions.
     if deployment_id is None:
         deployment_id = outputs.get("deployment_id", {}).get("value") or "unknown"
 
@@ -2084,8 +1913,6 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
     if skipped:
         print()
 
-    # Build the WireGuard client config string. On a fresh deploy the private key
-    # is available directly; on status it is read from the sensitive Terraform output.
     wg_config = outputs.get("wireguard_client_config", {}).get("value")
 
     if wg_client_private and wg_server_public and gateway_ip != "n/a":
@@ -2111,10 +1938,8 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
 
     conf_name = None
     if wg_config:
-        # Named after the Deployment ID rather than a fixed "lab-gw.conf", so a
-        # redeploy (or a second lab) doesn't silently overwrite the tunnel the
-        # student already imported. See docs/adr/0016 and
-        # wireguard_config_filename() for why the lab name is left out.
+        # Named per deployment, so a redeploy or a second lab cannot overwrite
+        # a tunnel the student has already imported.
         conf_name = wireguard_config_filename(deployment_id)
         conf_path = os.path.join(os.path.dirname(__file__), conf_name)
         with open(conf_path, "w") as f:
@@ -2126,9 +1951,8 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
     if key_name and machines:
         print(f"  SSH (via WireGuard): ssh -i {key_name}.pem ubuntu@<private-ip>")
 
-    # Structured summary alongside the human-readable output above. Written so
-    # callers that can't read stdout — e.g. a CI job's artifact upload step —
-    # have a machine-readable way to get the same information.
+    # Machine-readable copy of the output above, for callers that cannot read
+    # stdout — the deployer app, or a CI artifact upload step.
     summary = {
         "deployment_id": deployment_id,
         "lab_name": get_current_lab(),
@@ -2138,8 +1962,7 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
         "ssh_key_name": key_name,
         "machines": machines,
         "skipped_machines": skipped,
-        # The filename is no longer a constant, so consumers (the deployer app,
-        # a CI artifact step) must read it from here rather than hardcode it.
+        # Varies per deployment, so consumers must read it rather than assume it.
         "wireguard_config_file": conf_name,
     }
     with open(SUMMARY_FILE, "w") as f:
@@ -2227,6 +2050,10 @@ def main():
             "Resulting AMI IDs are written to image-registry.yaml, so lab definitions\n"
             "that reference an image by name need no editing after a build.\n"
             "\n"
+            f"Builds run on {DEFAULT_BUILD_INSTANCE_TYPE} unless the manifest or\n"
+            "--instance-type says otherwise. That is the build instance only, and is\n"
+            "independent of the instance_type a lab gives its machines.\n"
+            "\n"
             "Packer must be installed and on your PATH.\n"
             "AWS credentials must be configured via environment variables or ~/.aws/credentials."
         ),
@@ -2237,6 +2064,16 @@ def main():
         choices=image_names or None,
         metavar="NAME",
         help=f"Image to build ({', '.join(image_names)}). Omit to build all.",
+    )
+    build_parser.add_argument(
+        "--instance-type",
+        metavar="TYPE",
+        help=(
+            f"EC2 instance type to build on (default: {DEFAULT_BUILD_INSTANCE_TYPE}, or "
+            "whatever the image manifest sets). This is the throwaway build instance "
+            "only — it has no bearing on the instance_type a lab definition gives its "
+            "machines."
+        ),
     )
     build_parser.add_argument(
         "--reshare",
