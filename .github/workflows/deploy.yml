@@ -83,11 +83,24 @@ jobs:
         with:
           path: lab-repo
 
+      - name: Resolve the engine ref this workflow was called at
+        # A Lab Repo wrapper pins `uses: .../deploy.yml@v0.1.0` (ADR 0021),
+        # but that only fixes which copy of *this* workflow file runs — the
+        # checkout step below is a separate action call and defaults to the
+        # engine repo's HEAD unless told otherwise. github.workflow_ref carries
+        # the ref the caller actually pinned (e.g. `...@refs/tags/v0.1.0`), so
+        # extracting it here makes the engine checkout track the same tag.
+        id: engine_ref
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: echo "ref=${WORKFLOW_REF#*@}" >> "$GITHUB_OUTPUT"
+
       - name: Check out raon-cibear-engine
         uses: actions/checkout@v4
         with:
           repository: htkelly/raon-cibear-engine
           path: engine
+          ref: ${{ steps.engine_ref.outputs.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
