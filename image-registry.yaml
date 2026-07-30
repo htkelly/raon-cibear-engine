@@ -14,9 +14,9 @@ images:
     base_os: ubuntu-22.04
     built: null
   lab-web:
-    ami_id: ami-099c0f7fad20bfa93
+    ami_id: ami-0c82deda031499a33
     base_os: ubuntu-22.04
-    built: '2026-07-30T15:42:16+00:00'
+    built: '2026-07-30T23:28:24+00:00'
   lab-attacker-parrot:
     ami_id: ami-0611348566e0d456d
     base_os: debian-12

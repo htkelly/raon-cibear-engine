@@ -29,6 +29,19 @@
       - python3-pip
     state: present
 
+# Ubuntu 22.04's system pip/setuptools are too old to resolve plaso's
+# transitive deps (dtfabric's sdist metadata trips up pkg_resources'
+# requirement parsing, and pip backtracks into even older, more broken
+# releases). Upgrading pip first fixes both.
+- name: Upgrade pip, setuptools, and wheel before installing PyPI-only forensic tools
+  ansible.builtin.pip:
+    name:
+      - pip
+      - setuptools
+      - wheel
+    state: latest
+    executable: pip3
+
 # Not packaged for Ubuntu 22.04; installed from PyPI instead.
 - name: Install volatility3 and plaso via pip
   ansible.builtin.pip:
