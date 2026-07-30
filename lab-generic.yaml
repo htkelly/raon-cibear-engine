@@ -86,7 +86,6 @@ machines:
     enabled: true
     image: lab-attacker
     instance_type: t3.micro
-    subnet: private
     open_ports: [22, 5901]          # SSH, and VNC for the XFCE desktop
     os_family: linux
     guac_protocol: vnc
@@ -104,7 +103,6 @@ machines:
     enabled: true
     base_os: ubuntu-22.04
     instance_type: t3.micro
-    subnet: private
     open_ports: [22]
     os_family: linux
     guac_protocol: ssh
@@ -117,7 +115,6 @@ machines:
     enabled: false
     base_os: windows-2022
     instance_type: t3.small
-    subnet: private
     open_ports: [3389, 445]         # RDP and SMB
     os_family: windows
     guac_protocol: rdp

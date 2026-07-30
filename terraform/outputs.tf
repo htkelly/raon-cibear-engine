@@ -53,8 +53,12 @@ output "machines" {
       instance_id = instance.id
       private_ip  = instance.private_ip
       public_ip   = instance.public_ip
-      subnet      = local.enabled_machines[name].subnet
-      os_family   = local.enabled_machines[name].os_family
+      # Constant: every lab machine is in the private subnet. Kept in the
+      # output so consumers (cli.py's status table, deploy-summary.json, the
+      # deployer app) keep a stable shape, and so the isolation is visible in
+      # what a student is shown rather than merely implied.
+      subnet    = "private"
+      os_family = local.enabled_machines[name].os_family
     }
   }
 }

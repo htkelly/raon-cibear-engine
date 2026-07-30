@@ -211,10 +211,20 @@ def validate_lab(lab):
             print(f"Error: lab network missing required field: '{key}'", file=sys.stderr)
             sys.exit(1)
     for m in lab.get("machines", []):
-        subnet = m.get("subnet", "private")
-        if subnet not in ("public", "private"):
+        # `subnet` used to be a per-machine choice of public or private. It was
+        # removed rather than defaulted: lab machines are frequently and
+        # deliberately vulnerable, isolating them from the internet is a stated
+        # requirement rather than a default, and an advisory constraint is one
+        # a lab can quietly break. A lab needing a machine reached only via
+        # another expresses that with `ingress_from`, which is what the public
+        # subnet was previously being used to approximate.
+        if "subnet" in m:
             print(
-                f"Error: machine '{m['name']}' has invalid subnet value '{subnet}' — must be 'public' or 'private'",
+                f"Error: machine '{m['name']}' sets 'subnet', which is no longer a "
+                f"per-machine choice — every lab machine runs in the private subnet, and "
+                f"the gateway is the only internet-facing instance. If this machine "
+                f"should be reachable only via another, use 'ingress_from: [<machine>]' "
+                f"instead. Remove the 'subnet' field.",
                 file=sys.stderr,
             )
             sys.exit(1)
@@ -516,9 +526,6 @@ def write_tfvars(lab, amis, usernames, lab_password, deployment_id, gateway_allo
                     "ami_id": amis[m["name"]],
                     "username": usernames[m["name"]],
                     "instance_type": m["instance_type"],
-                    # Default subnet to "private" so existing lab YAMLs without
-                    # this field continue to work without modification.
-                    "subnet": m.get("subnet", "private"),
                     "open_ports": [int(p) for p in m["open_ports"]],
                     "os_family": m.get("os_family", "linux"),
                     # Default guac_protocol to rdp for Windows, ssh for everything else.
@@ -1998,8 +2005,7 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
     print()
 
     for name, m in sorted(machines.items()):
-        subnet_label = m.get("subnet", "private")
-        print(f"  {name}  [{subnet_label} subnet]")
+        print(f"  {name}  [{m.get('subnet', 'private')} subnet]")
         print(f"    Instance ID: {m['instance_id']}")
         print(f"    Private IP:  {m['private_ip']}")
         if m.get("public_ip"):

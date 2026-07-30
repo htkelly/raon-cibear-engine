@@ -42,48 +42,39 @@ locals {
   enabled_machines     = { for m in var.lab.machines : m.name => m if m.enabled }
   enabled_machine_list = [for m in var.lab.machines : m if m.enabled]
 
-  # Separate machines by subnet so IPs are allocated from the correct CIDR.
-  # Both lists preserve the order machines appear in the lab YAML.
-  public_machine_list  = [for m in local.enabled_machine_list : m if m.subnet == "public"]
-  private_machine_list = [for m in local.enabled_machine_list : m if m.subnet == "private"]
-
-  # Assign deterministic private IPs starting at .10 within each subnet.
-  # (The first four addresses in every AWS subnet are reserved, and .1 is the VPC router.)
-  machine_ips = merge(
-    { for idx, m in local.public_machine_list :
-    m.name => cidrhost(var.lab.network.public_subnet_cidr, 10 + idx) },
-    { for idx, m in local.private_machine_list :
-    m.name => cidrhost(var.lab.network.private_subnet_cidr, 10 + idx) }
-  )
-
-  # Map each machine to its target subnet resource.
-  machine_subnet_ids = {
-    for name, m in local.enabled_machines :
-    name => m.subnet == "public" ? aws_subnet.public.id : aws_subnet.private.id
+  # Assign deterministic private IPs starting at .10, in the order machines
+  # appear in the lab YAML. (The first four addresses in every AWS subnet are
+  # reserved, and .1 is the VPC router.)
+  #
+  # Every lab machine is in the private subnet — there is no per-machine subnet
+  # choice. The gateway is the only instance this project ever places in the
+  # public subnet, and isolating deliberately vulnerable machines from the
+  # internet is a stated requirement rather than a default (see CLAUDE.md's
+  # design principles). Segmentation *between* lab machines is expressed with
+  # `ingress_from` below, which is what a lab needing a multi-hop route uses.
+  machine_ips = {
+    for idx, m in local.enabled_machine_list :
+    m.name => cidrhost(var.lab.network.private_subnet_cidr, 10 + idx)
   }
 
-  # Public subnet machines are reachable from the student's allowed CIDRs;
-  # private subnet machines are reachable only from within the VPC.
+  # Lab machines are reachable from within the VPC — which in practice means
+  # from the gateway (Guacamole, and the WireGuard tunnel's masqueraded
+  # traffic) and from each other. Never from the internet: the private subnet
+  # has no route to or from it.
   #
-  # A machine naming other machines in `ingress_from` overrides both: it accepts
-  # traffic only from those machines' addresses. That is what lets a lab express
-  # segmentation *within* the private subnet — without it every private machine
-  # can reach every other one, so a "pivot" through a jump host is something a
-  # student can simply skip. Note this also excludes the gateway, so a machine
-  # restricted this way has no working Guacamole connection and should declare
-  # guac_protocol "none"; reaching it is the exercise.
+  # A machine naming other machines in `ingress_from` narrows that further: it
+  # accepts traffic only from those machines' addresses. That is what lets a
+  # lab express segmentation *within* the private subnet — without it every
+  # machine can reach every other one, so a "pivot" through a jump host is
+  # something a student can simply skip. Note this necessarily excludes the
+  # gateway too, so a machine restricted this way has no working Guacamole
+  # connection and must declare guac_protocol "none"; reaching it is the
+  # exercise. cli.py rejects any other combination.
   machine_ingress_cidrs = {
     for name, m in local.enabled_machines :
     name => length(m.ingress_from) > 0 ? [
       for source in m.ingress_from : "${local.machine_ips[source]}/32"
-      ] : (
-      # Public machines add the VPC CIDR to the student's own CIDRs. Without it
-      # the gateway — which lives inside the VPC — cannot reach them, so a
-      # public machine's Guacamole connection times out and no other lab
-      # machine can talk to it either. The student's CIDR alone was the
-      # original behaviour and made a public machine's guac_protocol a lie.
-      m.subnet == "public" ? concat(var.lab.gateway_allowed_cidrs, [var.lab.network.vpc_cidr]) : [var.lab.network.vpc_cidr]
-    )
+    ] : [var.lab.network.vpc_cidr]
   }
 }
 
@@ -279,7 +270,7 @@ resource "aws_instance" "machine" {
 
   ami           = each.value.ami_id
   instance_type = each.value.instance_type
-  subnet_id     = local.machine_subnet_ids[each.key]
+  subnet_id     = aws_subnet.private.id
 
   # Static private IPs make the Guacamole connection config stable — the
   # gateway user_data references these IPs directly, so they must not change.

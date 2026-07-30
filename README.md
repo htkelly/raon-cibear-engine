@@ -32,7 +32,7 @@ This repo is not deployed from directly — a lab's own repo (e.g. `raon-cibear-
 ### Scaffold a new lab
 
 ```bash
-python cli.py new-lab forensics          # creates ../raon-cibear-lab-forensics
+python cli.py new-lab forensics          # creates ../lab-forensics
 python cli.py new-lab forensics --path ~/work
 ```
 
@@ -40,7 +40,7 @@ Creates a complete, independent lab repo on disk from `lab-generic.yaml` and `la
 
 From then on the lab is edited in its own repo. There is no central copy of it here to keep in sync.
 
-The lab's name carries no `-lab` suffix — the lab is `forensics`, the repo is `raon-cibear-lab-forensics`.
+The lab's name carries no `-lab` suffix — the lab is `forensics`, the folder is `lab-forensics/`, and the GitHub repo is `raon-cibear-lab-forensics`.
 
 ### Build lab images
 
@@ -97,7 +97,23 @@ A lab definition is a YAML file describing a gateway, a network, and a list of m
 | `base_os` | A stock vendor image from `images/base-os.yaml`, resolved at deploy time |
 | `ami_id`  | A literal AMI ID — an escape hatch                                       |
 
-Other per-machine fields: `name`, `enabled`, `instance_type`, `subnet` (`public` or `private`), `open_ports`, `os_family` (`linux` or `windows`), and `guac_protocol` (`ssh`, `vnc`, or `rdp`).
+Other per-machine fields: `name`, `enabled`, `instance_type`, `open_ports`, `os_family` (`linux` or `windows`), and `guac_protocol` (`ssh`, `vnc`, `rdp`, or `none`).
+
+### Every lab machine is private
+
+There is no per-machine subnet choice. Lab machines always run in the private subnet, which has no route to or from the internet; **the gateway is the only instance this project ever places in the public subnet**. Lab machines are frequently and deliberately vulnerable, and isolating them was a requirement from the educator focus group rather than a default — so it is not something a lab definition can opt out of. A `subnet:` field on a machine is rejected at validation.
+
+To make one machine reachable only via another — a jump host, a segmented target — use `ingress_from`:
+
+```yaml
+  - name: internal-target
+    image: lab-internal-target
+    open_ports: [22, 445]
+    guac_protocol: none          # required, see below
+    ingress_from: [jump]         # only the jump host may connect
+```
+
+`ingress_from` narrows a machine's security group to the named machines' addresses. That necessarily excludes the gateway too, so such a machine has no reachable Guacamole connection and must declare `guac_protocol: none` — getting to it is the exercise. Declaring anything else is rejected rather than publishing a connection that could never work.
 
 Two optional per-machine fields drive capture and grading, plus one optional top-level field:
 
@@ -145,7 +161,6 @@ machines:
     enabled: true
     image: lab-web
     instance_type: t3.micro
-    subnet: private
     open_ports: [22, 80]
     os_family: linux
     guac_protocol: ssh
@@ -202,7 +217,7 @@ These are the reusable components a lab is composed from. **Composing them is a 
 Each role's `defaults/main.yml` documents its parameters. Some notes that aren't obvious:
 
 - **Order matters.** `base` first; `lamp` before `dvwa`; `log-noise` before `incident-artifacts`, so the intrusion is layered on top of existing history rather than sitting at the end of every file.
-- **`vulnerable-ssh` and `weak-smb-share` are for private-subnet machines only.** They are deliberately weak, and a lab must not place a machine using them in the public subnet, where it is reachable from the internet. Each role's header says so too.
+- **`vulnerable-ssh` and `weak-smb-share` are deliberately weak.** Every lab machine is in the private subnet, so they are never internet-facing — that isolation is what makes them safe to use at all, and it is why the subnet is not a per-machine choice.
 - **`flag` is the bridge to grading.** Write a flag at a known path, then test that path from `grading_checks` in the lab definition.
 - **`incident-artifacts` plants an inert payload.** It writes a marker file and exits — nothing beacons, encrypts, or damages anything. Finding the persistence mechanism is the exercise; a functional implant would teach no more.
 
@@ -220,7 +235,7 @@ Three labs ship as worked examples, deliberately different in kind rather than v
 
 | Lab | Shape | Demonstrates |
 | --- | --- | --- |
-| `webapp-pentest` | Flat private subnet, attacker + DVWA target | The simplest offensive lab — copy this one first |
+| `webapp-pentest` | Flat, attacker + DVWA target | The simplest offensive lab — copy this one first |
 | `pivoting` | Public jump host → segmented internal target | `ingress_from` network segmentation; multi-hop access |
 | `incident-response` | SIFT workstation + compromised host | Defensive framing; capture-and-share and grading end to end |
 

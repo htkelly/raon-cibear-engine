@@ -55,15 +55,18 @@ variable "lab" {
       ami_id        = string
       username      = string # AMI login user (from images/base-os.yaml) — varies by base OS, e.g. "ubuntu" vs Debian's "admin"
       instance_type = string
-      subnet        = string # "public" or "private" — which subnet to place the machine in
+      # No per-machine subnet. Every lab machine goes in the private subnet;
+      # the gateway is the only instance this project puts in the public one.
+      # Isolating deliberately vulnerable machines from the internet is a
+      # requirement, so it is not something a lab definition can opt out of.
       open_ports    = list(number)
       os_family     = string # "linux" or "windows" — used by cli.py for status output
       guac_protocol = string # "ssh", "vnc", "rdp", or "none" — controls Guacamole connection type
       # Names of other machines this one accepts traffic from. Empty means the
-      # default: the student's CIDRs in the public subnet, the whole VPC in the
-      # private one. Naming machines here narrows ingress to just their IPs,
-      # which is what makes a pivot exercise require pivoting rather than being
-      # solvable by connecting to the target directly.
+      # default, the whole VPC — reachable from the gateway and from every other
+      # lab machine, never from the internet. Naming machines here narrows
+      # ingress to just their IPs, which is what makes a pivot exercise require
+      # pivoting rather than being solvable by connecting to the target directly.
       ingress_from = list(string)
     }))
   })
