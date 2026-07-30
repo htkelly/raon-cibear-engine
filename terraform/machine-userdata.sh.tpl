@@ -31,10 +31,17 @@ echo "PasswordAuthentication yes" > /etc/ssh/sshd_config.d/00-allow-password.con
 systemctl restart ssh
 
 %{ if guac_protocol == "vnc" ~}
-# vncpasswd -f writes the encrypted binary format TigerVNC expects. The
-# service unit and xstartup script are already baked into the AMI.
+# -f writes the encrypted binary format TigerVNC expects. The service unit and
+# xstartup script are already baked into the AMI.
+#
+# The binary is tigervncpasswd on Debian and Ubuntu, which prefix every
+# TigerVNC tool and ship no plain "vncpasswd"; the fallback covers a base OS
+# that uses the unprefixed name. Resolved rather than hardcoded because there
+# is no set -e here — a wrong name would fail silently and the only symptom
+# would be Guacamole refusing to connect to the desktop.
+VNCPASSWD=$(command -v tigervncpasswd || command -v vncpasswd)
 mkdir -p /home/${username}/.vnc
-printf '%s\n' "${lab_password}" | vncpasswd -f > /home/${username}/.vnc/passwd
+printf '%s\n' "${lab_password}" | "$VNCPASSWD" -f > /home/${username}/.vnc/passwd
 chmod 600 /home/${username}/.vnc/passwd
 chown -R ${username}:${username} /home/${username}/.vnc
 systemctl enable --now vncserver@1.service || true

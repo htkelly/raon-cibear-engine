@@ -13,12 +13,17 @@
   ansible.builtin.set_fact:
     home_dir: "/home/{{ ansible_user }}"
 
+# tigervnc-tools is not pulled in by tigervnc-standalone-server, but it is the
+# only package on Debian and Ubuntu that ships a password tool
+# (/usr/bin/tigervncpasswd). Without it machine-userdata.sh.tpl cannot write
+# ~/.vnc/passwd at boot, and the VNC server refuses every Guacamole connection.
 - name: Install XFCE desktop and TigerVNC
   ansible.builtin.apt:
     name:
       - xfce4
       - xfce4-goodies
       - tigervnc-standalone-server
+      - tigervnc-tools
     state: present
 
 # Use ansible_user, not ansible_user_dir: the generated playbook runs with
@@ -89,19 +94,23 @@
       Type=forking
       User={{ ansible_user }}
       WorkingDirectory={{ home_dir }}
-      ExecStartPre=-/usr/bin/vncserver -kill :%i
-      ExecStart=/usr/bin/vncserver :%i -depth 24 -geometry 1280x800 -localhost no
-      ExecStop=/usr/bin/vncserver -kill :%i
+      ExecStartPre=-/usr/bin/tigervncserver -kill :%i
+      ExecStart=/usr/bin/tigervncserver :%i -depth 24 -geometry 1280x800 -localhost no
+      ExecStop=/usr/bin/tigervncserver -kill :%i
       Restart=on-failure
       RestartSec=2
 
       [Install]
       WantedBy=multi-user.target
-  # Type=forking because vncserver daemonises. The "-" on ExecStartPre ignores
-  # the error when there is no previous session to kill. "-localhost no" is
-  # what lets Guacamole connect at all. Restart=on-failure means a crashed
-  # session recovers on its own rather than leaving Guacamole unable to
-  # connect until someone notices.
+  # tigervncserver, not vncserver: Debian and Ubuntu prefix every TigerVNC
+  # binary to avoid clashing with the other VNC implementations, and ship no
+  # plain "vncserver" at all — the unit would fail to start on every boot.
+  #
+  # Type=forking because tigervncserver daemonises. The "-" on ExecStartPre
+  # ignores the error when there is no previous session to kill.
+  # "-localhost no" is what lets Guacamole connect at all. Restart=on-failure
+  # means a crashed session recovers on its own rather than leaving Guacamole
+  # unable to connect until someone notices.
 
 - name: Reload systemd daemon
   ansible.builtin.systemd:

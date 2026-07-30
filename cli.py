@@ -395,6 +395,14 @@ def ensure_state_bucket(region_override=None):
     region = region_override or boto3.session.Session().region_name or "us-east-1"
     bucket = f"raon-cibear-tfstate-{account_id}"
 
+    # Terraform's aws provider block is empty and takes its region from the
+    # environment, so without this --region would move the state file but leave
+    # the resources themselves in whatever the environment default was — a
+    # silent split-brain deploy. Both names are set because the provider
+    # prefers AWS_REGION over AWS_DEFAULT_REGION.
+    os.environ["AWS_REGION"] = region
+    os.environ["AWS_DEFAULT_REGION"] = region
+
     s3 = boto3.client("s3", region_name=region)
     try:
         s3.head_bucket(Bucket=bucket)
@@ -1366,11 +1374,23 @@ def wait_for_gateway_ready(instance_id, region, timeout=600, poll_interval=20):
     ec2 = boto3.client("ec2", region_name=region)
     print("Waiting for the gateway to finish first-boot setup...")
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+
+    def console_output():
+        # Latest=True returns the current serial output rather than the
+        # buffered snapshot taken shortly after the instance changed state,
+        # which on a Nitro instance may never contain the marker at all. It is
+        # a Nitro-only option, hence the fallback for anything else.
         try:
-            output = ec2.get_console_output(InstanceId=instance_id).get("Output", "") or ""
+            return ec2.get_console_output(InstanceId=instance_id, Latest=True).get("Output") or ""
         except ClientError:
-            output = ""
+            pass
+        try:
+            return ec2.get_console_output(InstanceId=instance_id).get("Output") or ""
+        except ClientError:
+            return ""
+
+    while time.monotonic() < deadline:
+        output = console_output()
         if GATEWAY_READY_MARKER in output:
             print("Gateway is ready.")
             return True

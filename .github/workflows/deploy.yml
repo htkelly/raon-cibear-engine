@@ -114,10 +114,19 @@ jobs:
         working-directory: engine
         run: python cli.py deploy --lab "$LAB_NAME" --region "$REGION" --allowed-cidrs $ALLOWED_CIDRS
 
+      # The .conf is the only copy of the WireGuard client private key on a
+      # manual run (no deployer involved, so cli.py generated the keypair
+      # itself). Both inputs' descriptions promise it as a downloadable
+      # artifact, so it has to be uploaded alongside the summary or that path
+      # has no way to hand the tunnel over at all. (A deployer-driven run also
+      # leaves a .conf here, but with an empty PrivateKey — that browser
+      # assembles its own from the summary and the key it kept.)
       - name: Upload deploy summary
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: deploy-summary
-          path: engine/deploy-summary.json
+          path: |
+            engine/deploy-summary.json
+            engine/lab-*.conf
           if-no-files-found: ignore

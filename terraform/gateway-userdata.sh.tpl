@@ -157,10 +157,50 @@ docker run -d --name guacamole \
 # student's own IP). `tls internal` uses Caddy's own offline CA instead: no
 # validation handshake, so it works behind the allowlist, at the cost of a
 # browser certificate warning students must click through. See docs/adr/0022.
-mkdir -p /etc/caddy
+#
+# The certificate is minted here with openssl rather than left to Caddy's own
+# `tls internal`. Students reach the gateway by IP address, and a browser
+# connecting to a bare IP sends no SNI — while a Caddyfile site address of
+# ":8080" declares no hostname for Caddy to issue a certificate *for*. The two
+# together leave Caddy with nothing to present and the TLS handshake fails
+# outright with an internal-error alert, so Guacamole is unreachable rather
+# than merely untrusted. An explicitly loaded certificate is served whatever
+# the client asks for, which is what this needs.
+IMDS_TOKEN=$(curl -s -m 5 -X PUT "http://169.254.169.254/latest/api/token" \
+  -H "X-aws-ec2-metadata-token-ttl-seconds: 300" || true)
+if [ -n "$IMDS_TOKEN" ]; then
+  PUBLIC_IP=$(curl -s -m 5 -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \
+    http://169.254.169.254/latest/meta-data/public-ipv4 || true)
+else
+  PUBLIC_IP=$(curl -s -m 5 http://169.254.169.254/latest/meta-data/public-ipv4 || true)
+fi
+PRIVATE_IP=$(hostname -I | awk '{print $1}')
+
+# Only affects what the browser warning says, never whether the handshake
+# succeeds — so a metadata lookup that fails must not stop the boot.
+SANS="IP:127.0.0.1"
+if [ -n "$PRIVATE_IP" ]; then SANS="$SANS,IP:$PRIVATE_IP"; fi
+if [ -n "$PUBLIC_IP" ]; then SANS="$SANS,IP:$PUBLIC_IP"; fi
+
+mkdir -p /etc/caddy/tls
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+  -keyout /etc/caddy/tls/gateway.key \
+  -out /etc/caddy/tls/gateway.crt \
+  -subj "/CN=lab-gateway" \
+  -addext "subjectAltName=$SANS"
+chmod 600 /etc/caddy/tls/gateway.key
+chmod 644 /etc/caddy/tls/gateway.crt
+
+# auto_https off: with the certificate supplied explicitly there is nothing to
+# manage, and it also stops Caddy opening a redirect listener on port 80 that
+# nothing publishes or reaches.
 cat > /etc/caddy/Caddyfile << 'CADDYEOF'
+{
+	auto_https off
+}
+
 :8080 {
-	tls internal
+	tls /etc/caddy/tls/gateway.crt /etc/caddy/tls/gateway.key
 	reverse_proxy guacamole:8080
 }
 CADDYEOF
@@ -169,10 +209,17 @@ docker run -d --name caddy \
   --restart always \
   --network guac-net \
   -p 8080:8080 \
-  -v /etc/caddy/Caddyfile:/etc/caddy/Caddyfile:ro \
+  -v /etc/caddy:/etc/caddy:ro \
   -v caddy_data:/data \
   caddy:2
 
 # Nitro console output refreshes roughly every 5 minutes, so cli.py's poll for
 # this marker confirms boot completed rather than watching it live.
+#
+# Written to /dev/console explicitly, not just echoed: the exec at the top of
+# this script sends stdout to /var/log/lab-gateway-init.log, so a plain echo
+# never reaches the serial console that ec2:get_console_output reads, and
+# cli.py would wait out its full timeout on every single deploy. The copy to
+# stdout keeps the marker in the log file too.
 echo "LAB_GATEWAY_READY"
+echo "LAB_GATEWAY_READY" > /dev/console || true
