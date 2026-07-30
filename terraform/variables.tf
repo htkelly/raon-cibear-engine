@@ -58,7 +58,13 @@ variable "lab" {
       subnet        = string # "public" or "private" — which subnet to place the machine in
       open_ports    = list(number)
       os_family     = string # "linux" or "windows" — used by cli.py for status output
-      guac_protocol = string # "ssh", "vnc", or "rdp" — controls Guacamole connection type
+      guac_protocol = string # "ssh", "vnc", "rdp", or "none" — controls Guacamole connection type
+      # Names of other machines this one accepts traffic from. Empty means the
+      # default: the student's CIDRs in the public subnet, the whole VPC in the
+      # private one. Naming machines here narrows ingress to just their IPs,
+      # which is what makes a pivot exercise require pivoting rather than being
+      # solvable by connecting to the target directly.
+      ingress_from = list(string)
     }))
   })
 }

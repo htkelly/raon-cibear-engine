@@ -1,0 +1,26 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+---
+# How far back the fabricated normal activity stretches, and how much of it
+# there is per day. The point is confounding context, not volume: enough that
+# a student must filter and correlate rather than read the whole file.
+log_noise_days: 14
+log_noise_logins_per_day: 6
+log_noise_web_hits_per_day: 40
+
+# The ordinary accounts and source addresses that appear in the noise. All
+# addresses come from RFC 5737 documentation ranges so nothing here resolves
+# to a real host if a student looks one up.
+log_noise_users:
+  - alice
+  - bob
+  - deploy
+log_noise_source_ips:
+  - 203.0.113.14
+  - 203.0.113.52
+  - 203.0.113.77
+
+# Whether to also generate Apache access log noise. Only meaningful on a
+# machine running a web server — leave off for a plain host.
+log_noise_web: false
+log_noise_web_log: /var/log/apache2/access.log

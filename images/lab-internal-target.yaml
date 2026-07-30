@@ -1,0 +1,33 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Image manifest: the internal target in the pivoting lab.
+#
+# Build with:  python cli.py build --image lab-internal-target
+#
+# Deployed with `ingress_from: [jump]` in the lab definition, so it accepts
+# traffic only from the foothold machine — not from the attacker desktop, not
+# from the gateway, and not over the student's WireGuard tunnel. Reaching it
+# at all is the exercise.
+#
+# The SMB share is the reward for pivoting: it leaks the credential for the
+# flag-bearing account, so the lab has a second step after the tunnel is up.
+
+description: >
+  Internal target: Ubuntu 22.04 with an unauthenticated SMB share leaking a
+  credential, and a flag readable only by the account it unlocks.
+
+base_os: ubuntu-22.04
+
+roles:
+  - base
+  - weak-smb-share
+  - role: vulnerable-ssh
+    vulnerable_ssh_user: svc-backup
+    vulnerable_ssh_password: password123
+    # Reading the flag is a privilege escalation, not just a login — the
+    # share hands over an unprivileged account, and the flag is root-owned.
+    vulnerable_ssh_passwordless_sudo: true
+  - role: flag
+    flag_path: /root/flag.txt
+    flag_content: "raon-cibear{pivoted-to-the-internal-subnet}"

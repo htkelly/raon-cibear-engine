@@ -219,7 +219,63 @@ def validate_lab(lab):
             )
             sys.exit(1)
         validate_image_ref(m, f"machine '{m['name']}'")
+    validate_topology(lab)
     validate_capture(lab)
+
+
+GUAC_PROTOCOLS = ("ssh", "vnc", "rdp", "none")
+
+
+def validate_topology(lab):
+    """Check guac_protocol values and that ingress_from names real machines.
+
+    Both failure modes are quiet ones without this. A misspelled guac_protocol
+    silently produces a machine with no Guacamole connection at all — the
+    gateway template emits a block per known protocol and simply skips anything
+    else — and an ingress_from naming a machine that is absent or disabled only
+    surfaces as a Terraform key-lookup error long after the useful context is
+    gone.
+    """
+    enabled = {m["name"] for m in lab.get("machines", []) if m.get("enabled", True)}
+    for m in lab.get("machines", []):
+        protocol = m.get("guac_protocol")
+        if protocol is not None and protocol not in GUAC_PROTOCOLS:
+            print(
+                f"Error: machine '{m['name']}' has guac_protocol '{protocol}' — must be "
+                f"one of {', '.join(GUAC_PROTOCOLS)}. Use 'none' for a machine that is "
+                f"deliberately not reachable from the gateway.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        sources = m.get("ingress_from") or []
+        if sources and not m.get("enabled", True):
+            continue
+        for source in sources:
+            if source == m["name"]:
+                print(f"Error: machine '{m['name']}' lists itself in ingress_from.",
+                      file=sys.stderr)
+                sys.exit(1)
+            if source not in enabled:
+                known = ", ".join(sorted(enabled)) or "(none)"
+                print(
+                    f"Error: machine '{m['name']}' has ingress_from '{source}', which is "
+                    f"not an enabled machine in this lab. Enabled machines: {known}.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+        # A machine reachable only from named peers is not reachable from the
+        # gateway, so Guacamole cannot connect to it. Catching this here stops a
+        # lab shipping a connection that is guaranteed to time out.
+        if sources and m.get("guac_protocol", "ssh") != "none":
+            print(
+                f"Error: machine '{m['name']}' restricts ingress to "
+                f"{', '.join(sources)}, so the gateway cannot reach it — but it declares "
+                f"guac_protocol '{m.get('guac_protocol', 'ssh')}', which would publish a "
+                f"Guacamole connection that can never connect. Set guac_protocol: none.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
 
 def validate_capture(lab):
@@ -467,6 +523,10 @@ def write_tfvars(lab, amis, usernames, lab_password, deployment_id, gateway_allo
                     "os_family": m.get("os_family", "linux"),
                     # Default guac_protocol to rdp for Windows, ssh for everything else.
                     "guac_protocol": m.get("guac_protocol", "rdp" if m.get("os_family") == "windows" else "ssh"),
+                    # Defaults to empty, meaning "use the subnet's default
+                    # ingress" — so a lab that says nothing about segmentation
+                    # behaves exactly as it did before this field existed.
+                    "ingress_from": list(m.get("ingress_from") or []),
                 }
                 for m in lab["machines"]
             ],
@@ -915,9 +975,15 @@ def cmd_new_lab(args):
             sys.exit(1)
 
     repo_name = f"raon-cibear-lab-{args.name}"
+    # The folder is lab-<name> while the GitHub repo is raon-cibear-lab-<name>.
+    # The prefix earns its keep on GitHub, where every project repo shares one
+    # flat namespace; inside the hub working directory everything is already
+    # raon-cibear, so repeating it in every sibling folder name is noise. The
+    # hub's .gitignore lists these folders by the short name.
+    dir_name = f"lab-{args.name}"
     parent = os.path.abspath(args.path) if args.path else os.path.dirname(os.path.abspath(
         os.path.dirname(__file__)))
-    target = os.path.join(parent, repo_name)
+    target = os.path.join(parent, dir_name)
 
     if os.path.exists(target):
         print(f"Error: {target} already exists. Delete it or pass --path to scaffold "
@@ -965,7 +1031,7 @@ def cmd_new_lab(args):
         )
         git_initialised = result.returncode == 0
 
-    print(f"Created {repo_name} at {target}\n")
+    print(f"Created {dir_name}/ at {target}\n")
     for path in sorted(written):
         print(f"  {path}")
     print()
@@ -973,10 +1039,13 @@ def cmd_new_lab(args):
         print("  Initialised an empty git repo (no commit made).")
     print("\nNext steps:")
     print(f"  1. Edit labs/{args.name}.yaml — the TODOs in it are the parts that must change.")
-    print(f"  2. Delete the machines the exercise doesn't need.")
-    print(f"  3. Commit, then push to a GitHub repo named '{repo_name}' and mark it a "
+    print("  2. Delete the machines the exercise doesn't need. Compose images from the")
+    print("     role catalog in the engine README if none of the existing ones fit.")
+    print(f"  3. Add '/{dir_name}/' to the hub repo's .gitignore — lab repos are colocated")
+    print("     siblings, not part of the hub.")
+    print(f"  4. Commit, then push to a GitHub repo named '{repo_name}' and mark it a "
           f"template repo so students can use it.")
-    print(f"  4. Point the deployer app at it with ?lab={args.name}&repo={repo_name}")
+    print(f"  5. Point the deployer app at it with ?lab={args.name}&repo={repo_name}")
 
 
 def cmd_build(args):

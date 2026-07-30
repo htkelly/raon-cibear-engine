@@ -1,0 +1,99 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Generates weeks of ordinary-looking log activity, so that the artifacts
+# planted by the incident-artifacts role are surrounded by context rather than
+# being the only thing on the machine.
+#
+# This exists because of a specific point raised in the educator focus group
+# (see the interim report, section 6.1): investigating a simulated incident
+# requires a simulated history of normal operation around it, "otherwise it is
+# trivial to investigate the simulated incident due to the lack of confounding
+# context". A machine whose auth.log contains six lines, all of them the
+# attack, teaches nothing about triage.
+#
+# What this is not: a behavioural simulation. Entries are randomly distributed
+# within working hours, and a determined student could distinguish them from
+# genuine activity by their statistical regularity. Generating convincing
+# synthetic user behaviour is a research problem in its own right — a focus
+# group participant raised using LLMs for it, which the dissertation scopes out
+# as future work. This is enough noise to make triage a real task, no more.
+#
+# Runs entirely at build time; nothing is left running on the machine.
+
+---
+- name: Generate ordinary authentication activity
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      touch /var/log/auth.log
+      chown root:adm /var/log/auth.log
+      chmod 0640 /var/log/auth.log
+      python3 - <<'PYEOF' >> /var/log/auth.log
+      import base64, random, time
+      users = {{ log_noise_users | to_json }}
+      ips = {{ log_noise_source_ips | to_json }}
+      host = "{{ ansible_hostname }}"
+      now = int(time.time())
+
+      def stamp(t):
+          return time.strftime("%b %e %H:%M:%S", time.localtime(t))
+
+      # (epoch, line) pairs sorted on the epoch, not on the rendered
+      # timestamp: a syslog timestamp carries no year, so sorting the text
+      # would misorder the file wherever the window crosses a month boundary.
+      entries = []
+      for day in range({{ log_noise_days }}, 0, -1):
+          midnight = now - day * 86400
+          for _ in range({{ log_noise_logins_per_day }}):
+              # Working hours only — activity spread evenly across the clock
+              # reads as automation rather than as people.
+              t = midnight + random.randint(8 * 3600, 18 * 3600)
+              user = random.choice(users)
+              ip = random.choice(ips)
+              pid = random.randint(1000, 9999)
+              port = random.randint(40000, 60000)
+              fp = base64.b64encode(random.randbytes(32)).decode().rstrip("=")
+              entries.append((t, f"{stamp(t)} {host} sshd[{pid}]: Accepted publickey for {user} from {ip} port {port} ssh2: RSA SHA256:{fp}"))
+              entries.append((t + 1, f"{stamp(t + 1)} {host} sshd[{pid}]: pam_unix(sshd:session): session opened for user {user}(uid=1000) by (uid=0)"))
+              end = t + random.randint(120, 5400)
+              entries.append((end, f"{stamp(end)} {host} sshd[{pid}]: pam_unix(sshd:session): session closed for user {user}"))
+
+      entries.sort(key=lambda pair: pair[0])
+      print("\n".join(line for _, line in entries))
+      PYEOF
+  changed_when: true
+
+- name: Generate ordinary web server activity
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      mkdir -p "$(dirname {{ log_noise_web_log }})"
+      touch {{ log_noise_web_log }}
+      python3 - <<'PYEOF' >> {{ log_noise_web_log }}
+      import random, time
+      ips = {{ log_noise_source_ips | to_json }}
+      paths = ["/", "/index.php", "/about.php", "/login.php", "/css/site.css",
+               "/js/app.js", "/images/logo.png", "/favicon.ico"]
+      agents = [
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+      ]
+      now = int(time.time())
+      entries = []
+      for day in range({{ log_noise_days }}, 0, -1):
+          midnight = now - day * 86400
+          for _ in range({{ log_noise_web_hits_per_day }}):
+              t = midnight + random.randint(7 * 3600, 20 * 3600)
+              ts = time.strftime("%d/%b/%Y:%H:%M:%S +0000", time.gmtime(t))
+              path = random.choice(paths)
+              # Weighted so most requests succeed, as a real access log does.
+              status = random.choices([200, 304, 404], weights=[8, 2, 1])[0]
+              size = random.randint(180, 9000)
+              entries.append((t, f'{random.choice(ips)} - - [{ts}] "GET {path} HTTP/1.1" {status} {size} "-" "{random.choice(agents)}"'))
+
+      entries.sort(key=lambda pair: pair[0])
+      print("\n".join(line for _, line in entries))
+      PYEOF
+  changed_when: true
+  when: log_noise_web | bool

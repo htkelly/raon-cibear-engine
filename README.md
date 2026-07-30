@@ -174,10 +174,55 @@ Roles are Ansible roles from `packer/ansible/roles/`, applied in order. The list
 ```yaml
 roles:
   - base
-  - role: docker-app
-    app_image: bkimminich/juice-shop
-    app_ports: [3000]
+  - role: flag
+    flag_path: /root/flag.txt
+    flag_content: "raon-cibear{example}"
 ```
+
+## Role catalog
+
+These are the reusable components a lab is composed from. **Composing them is a data change** — writing a new manifest and listing roles. You do not write Packer HCL or Ansible to build a new kind of machine; you only write a role when you need a capability the catalog doesn't have.
+
+| Role | What it does | Parameterised |
+| --- | --- | --- |
+| `base` | Baseline prep every Debian-family image needs. **List first.** | — |
+| `xfce-desktop` | XFCE over VNC, for machines a student works *from* | — |
+| `lamp` | Apache + MariaDB + PHP. List before any PHP app role | — |
+| `dvwa` | Damn Vulnerable Web Application, pre-initialised. Needs `lamp` | — |
+| `pentest-tools` | Offensive toolset (Metasploit, nmap, sqlmap, ZAP, …) | — |
+| `parrot-tools` | ParrotOS's own toolset from their APT repo. Debian only | — |
+| `sift-tools` | SANS SIFT Workstation, for forensics | — |
+| `flag` | Drops a marker file for `grading_checks` to test | path, content, owner, mode |
+| `vulnerable-ssh` | A guessable SSH account, optionally with sudo or a planted key | user, password, sudo, key |
+| `weak-smb-share` | Unauthenticated Samba share with planted files | share name, path, files |
+| `pivot-foothold` | Tunnelling tools + handover notes, for a jump host | user, packages, note |
+| `incident-artifacts` | Traces of a simulated intrusion: persistence, auth trail, staged data | date, account, attacker IP, paths |
+| `log-noise` | Weeks of ordinary auth/web activity so an incident isn't the only thing in the logs | days, volume, users, IPs |
+
+Each role's `defaults/main.yml` documents its parameters. Some notes that aren't obvious:
+
+- **Order matters.** `base` first; `lamp` before `dvwa`; `log-noise` before `incident-artifacts`, so the intrusion is layered on top of existing history rather than sitting at the end of every file.
+- **`vulnerable-ssh` and `weak-smb-share` are for private-subnet machines only.** They are deliberately weak, and a lab must not place a machine using them in the public subnet, where it is reachable from the internet. Each role's header says so too.
+- **`flag` is the bridge to grading.** Write a flag at a known path, then test that path from `grading_checks` in the lab definition.
+- **`incident-artifacts` plants an inert payload.** It writes a marker file and exits — nothing beacons, encrypts, or damages anything. Finding the persistence mechanism is the exercise; a functional implant would teach no more.
+
+### Adding a role
+
+Create `packer/ansible/roles/<name>/tasks/main.yml`, plus `defaults/main.yml` if it takes parameters, and list it in a manifest. Nothing else registers it. Syntax-check before a build — it's much cheaper than discovering a typo 15 minutes into one:
+
+```bash
+cd packer/ansible && ansible-playbook --syntax-check <a playbook listing your role>
+```
+
+## Example labs
+
+Three labs ship as worked examples, deliberately different in kind rather than variations on one shape:
+
+| Lab | Shape | Demonstrates |
+| --- | --- | --- |
+| `webapp-pentest` | Flat private subnet, attacker + DVWA target | The simplest offensive lab — copy this one first |
+| `pivoting` | Public jump host → segmented internal target | `ingress_from` network segmentation; multi-hop access |
+| `incident-response` | SIFT workstation + compromised host | Defensive framing; capture-and-share and grading end to end |
 
 ## How it works
 

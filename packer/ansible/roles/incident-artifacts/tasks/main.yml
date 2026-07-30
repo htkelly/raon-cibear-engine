@@ -1,0 +1,109 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Plants the traces of a simulated intrusion, so a DFIR lab has something to
+# investigate. Pair with the log-noise role, which surrounds these artifacts
+# with ordinary activity — the focus group's point was that an incident with
+# no confounding context is trivial to "investigate", because the only thing
+# on the machine is the incident.
+#
+# The scenario modelled: an attacker authenticated over SSH as a service
+# account after a burst of failures, established cron persistence, staged
+# collected data in /tmp, and cleared their shell history.
+#
+# ---------------------------------------------------------------------------
+# The planted payload is INERT. It writes a marker file and exits. Nothing
+# here beacons, connects out, encrypts, or damages the machine — the exercise
+# is to *find* the persistence mechanism, and a student learns exactly as much
+# from a benign script in a cron job as from a functional implant. Machines
+# built with this role also sit in the private subnet with no outbound route,
+# so nothing here could reach anything even if it tried.
+# ---------------------------------------------------------------------------
+
+---
+- name: Compute the incident timestamp
+  ansible.builtin.set_fact:
+    # A single reference point every artifact below is derived from, so the
+    # story stays internally consistent — logs, file mtimes and the staged
+    # archive all agree on when this happened.
+    incident_time: "{{ '%Y-%m-%d %H:%M:%S' | strftime((ansible_date_time.epoch | int) - (incident_days_ago | int * 86400)) }}"
+    incident_epoch: "{{ (ansible_date_time.epoch | int) - (incident_days_ago | int * 86400) }}"
+
+- name: Ensure the compromised account exists
+  ansible.builtin.user:
+    name: "{{ incident_compromised_user }}"
+    shell: /bin/bash
+    create_home: true
+
+# The persistence mechanism. Deliberately inert — see the header.
+- name: Plant the payload
+  ansible.builtin.copy:
+    content: |
+      #!/bin/sh
+      # Simulated persistence for a forensics exercise. Intentionally inert:
+      # it touches a marker file and exits. There is no network activity and
+      # no destructive behaviour here by design.
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) checkin" >> /var/tmp/.sysupd.log
+    dest: "{{ incident_payload_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the cron persistence
+  ansible.builtin.copy:
+    content: |
+      # System update helper
+      {{ incident_cron_schedule }} root {{ incident_payload_path }}
+    dest: "{{ incident_cron_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Backdate the planted artifacts
+  ansible.builtin.command: >-
+    touch -d "{{ incident_time }}" "{{ item }}"
+  loop:
+    - "{{ incident_payload_path }}"
+    - "{{ incident_cron_path }}"
+  changed_when: true
+
+- name: Stage collected data as the attacker would have
+  ansible.builtin.shell: |
+    set -e
+    mkdir -p /tmp/.cache-staging
+    cp /etc/passwd /tmp/.cache-staging/passwd.bak
+    tar czf /tmp/.cache-staging/collected.tar.gz -C /tmp/.cache-staging passwd.bak
+    touch -d "{{ incident_time }}" /tmp/.cache-staging /tmp/.cache-staging/*
+  changed_when: true
+
+# Appended with a heredoc rather than blockinfile: blockinfile always wraps
+# what it writes in "BEGIN/END ANSIBLE MANAGED BLOCK" markers, which would sit
+# in auth.log and give the whole exercise away on the first grep. auth.log has
+# no comment syntax to hide them in either. Not idempotent, but this runs once
+# during an image build — the same reasoning as the dvwa role's setup shell.
+- name: Write the authentication trail
+  ansible.builtin.shell:
+    cmd: |
+      touch /var/log/auth.log
+      chown root:adm /var/log/auth.log
+      chmod 0640 /var/log/auth.log
+      cat >> /var/log/auth.log <<'AUTHEOF'
+      {{ '%b %e %H:%M:%S' | strftime(incident_epoch | int) }} {{ ansible_hostname }} sshd[2141]: Failed password for {{ incident_compromised_user }} from {{ incident_attacker_ip }} port 51222 ssh2
+      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 4) }} {{ ansible_hostname }} sshd[2143]: Failed password for {{ incident_compromised_user }} from {{ incident_attacker_ip }} port 51226 ssh2
+      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 9) }} {{ ansible_hostname }} sshd[2147]: Failed password for {{ incident_compromised_user }} from {{ incident_attacker_ip }} port 51231 ssh2
+      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 17) }} {{ ansible_hostname }} sshd[2152]: Accepted password for {{ incident_compromised_user }} from {{ incident_attacker_ip }} port 51240 ssh2
+      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 18) }} {{ ansible_hostname }} sshd[2152]: pam_unix(sshd:session): session opened for user {{ incident_compromised_user }}(uid=1001) by (uid=0)
+      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 96) }} {{ ansible_hostname }} sudo:  {{ incident_compromised_user }} : TTY=pts/1 ; PWD=/home/{{ incident_compromised_user }} ; USER=root ; COMMAND=/bin/sh -c cp /tmp/.cache-staging/system-update-helper /usr/local/bin/
+      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 640) }} {{ ansible_hostname }} sshd[2152]: pam_unix(sshd:session): session closed for user {{ incident_compromised_user }}
+      AUTHEOF
+  changed_when: true
+
+# Cleared history is itself the evidence — an empty .bash_history on an account
+# that demonstrably ran commands is a finding, not an absence of one.
+- name: Clear the compromised account's shell history
+  ansible.builtin.copy:
+    content: ""
+    dest: "/home/{{ incident_compromised_user }}/.bash_history"
+    owner: "{{ incident_compromised_user }}"
+    group: "{{ incident_compromised_user }}"
+    mode: "0600"

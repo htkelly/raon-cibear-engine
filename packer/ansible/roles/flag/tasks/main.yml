@@ -1,0 +1,34 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Drops a flag file — a single, known marker whose presence or content proves
+# a student reached a particular state on a machine.
+#
+# This is the role that connects image building to grading. A lab marks the
+# machine capturable and declares a grading_checks command against the same
+# path this role wrote:
+#
+#   grading_checks:
+#     - name: root flag read
+#       command: sudo test -f /home/ubuntu/loot/flag.txt
+#
+# Parameterised (see defaults/main.yml) so one role serves every lab rather
+# than each lab needing its own near-identical copy. List it more than once in
+# a manifest to plant several flags.
+
+---
+- name: Ensure the flag's parent directory exists
+  ansible.builtin.file:
+    path: "{{ flag_path | dirname }}"
+    state: directory
+    owner: "{{ flag_owner }}"
+    group: "{{ flag_group }}"
+    mode: "0755"
+
+- name: Write the flag
+  ansible.builtin.copy:
+    content: "{{ flag_content }}\n"
+    dest: "{{ flag_path }}"
+    owner: "{{ flag_owner }}"
+    group: "{{ flag_group }}"
+    mode: "{{ flag_mode }}"

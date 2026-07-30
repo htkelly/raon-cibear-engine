@@ -1,0 +1,29 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+---
+# The account a student lands on after taking the foothold. Kept separate from
+# the vulnerable-ssh role's account so a lab can compose the two: guess a
+# password with vulnerable-ssh, then find this machine's onward route here.
+pivot_foothold_user: ubuntu
+
+# Minimal tooling so the jump host is usable as a pivot point but is NOT a
+# second attacker desktop — the exercise is to tunnel *through* it, not to work
+# from it. Deliberately excludes the pentest-tools set for that reason.
+pivot_foothold_packages:
+  - openssh-client
+  - netcat-openbsd
+  - socat
+  - curl
+
+# The note left behind pointing at the internal network. A pivot exercise
+# needs a reason to look further in; without this a student has no way to know
+# the private subnet holds anything.
+pivot_foothold_note_path: /home/ubuntu/notes.txt
+pivot_foothold_note: |
+  Handover notes
+  --------------
+  Internal services are not reachable from here directly - go through this
+  host. The web app the team is reviewing sits on the internal subnet.
+
+  Access to the internal box is by key, not password. My key should still be
+  in the usual place.

@@ -64,9 +64,26 @@ locals {
 
   # Public subnet machines are reachable from the student's allowed CIDRs;
   # private subnet machines are reachable only from within the VPC.
+  #
+  # A machine naming other machines in `ingress_from` overrides both: it accepts
+  # traffic only from those machines' addresses. That is what lets a lab express
+  # segmentation *within* the private subnet — without it every private machine
+  # can reach every other one, so a "pivot" through a jump host is something a
+  # student can simply skip. Note this also excludes the gateway, so a machine
+  # restricted this way has no working Guacamole connection and should declare
+  # guac_protocol "none"; reaching it is the exercise.
   machine_ingress_cidrs = {
     for name, m in local.enabled_machines :
-    name => m.subnet == "public" ? var.lab.gateway_allowed_cidrs : [var.lab.network.vpc_cidr]
+    name => length(m.ingress_from) > 0 ? [
+      for source in m.ingress_from : "${local.machine_ips[source]}/32"
+      ] : (
+      # Public machines add the VPC CIDR to the student's own CIDRs. Without it
+      # the gateway — which lives inside the VPC — cannot reach them, so a
+      # public machine's Guacamole connection times out and no other lab
+      # machine can talk to it either. The student's CIDR alone was the
+      # original behaviour and made a public machine's guac_protocol a lie.
+      m.subnet == "public" ? concat(var.lab.gateway_allowed_cidrs, [var.lab.network.vpc_cidr]) : [var.lab.network.vpc_cidr]
+    )
   }
 }
 

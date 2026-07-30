@@ -1,0 +1,23 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+---
+weak_smb_share_name: shared
+weak_smb_share_path: /srv/shared
+
+# Guest access with no credentials — the point of the exercise is that an
+# unauthenticated share enumeration finds something it should not.
+weak_smb_guest_ok: true
+
+# Files planted in the share. Each entry is a filename and its content. The
+# default set models the realistic failure mode this exercise teaches: not a
+# flag sitting in the open, but credentials left in a file nobody thought was
+# reachable.
+weak_smb_files:
+  - name: readme.txt
+    content: |
+      Team share. Do not store anything sensitive here.
+  - name: backup-notes.txt
+    content: |
+      Nightly backup runs from the backup account.
+      Reminder for whoever picks this up: the service account password
+      is still the default (password123) - needs rotating.

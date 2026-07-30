@@ -1,0 +1,28 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Defaults for the flag role. Override them in an image manifest using
+# Ansible's mapping form:
+#
+#   roles:
+#     - base
+#     - role: flag
+#       flag_path: /root/proof.txt
+#       flag_content: "CTF{some-value}"
+#
+---
+# Where the flag lands. Somewhere a student must actually earn access to —
+# /root by default, so reading it implies a privilege escalation rather than
+# just an SSH session.
+flag_path: /root/flag.txt
+
+# The value a grading_checks command greps for. Deliberately not random: a
+# lab's grading checks are authored in the lab YAML and have to know what
+# they are looking for.
+flag_content: "raon-cibear{replace-me-per-lab}"
+
+flag_owner: root
+flag_group: root
+# 0400 — readable only by the owner, so the flag is a genuine access-control
+# check rather than something any local user can cat.
+flag_mode: "0400"

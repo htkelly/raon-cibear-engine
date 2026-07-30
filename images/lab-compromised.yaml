@@ -1,0 +1,32 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Image manifest: the machine under investigation in the incident-response lab.
+#
+# Build with:  python cli.py build --image lab-compromised
+#
+# Role order matters. lamp and log-noise run before incident-artifacts so the
+# ordinary web and authentication history is already in place when the
+# intrusion is layered on top of it; planting the incident first and the noise
+# afterwards would leave the attack sitting at the end of every log file,
+# which is exactly the giveaway the noise exists to prevent.
+#
+# The planted payload is inert — see the incident-artifacts role for what is
+# and is not simulated here.
+
+description: >
+  Compromised host: Ubuntu 22.04 running a web server, carrying two weeks of
+  ordinary activity and the traces of a simulated SSH intrusion with cron
+  persistence, for students to investigate.
+
+base_os: ubuntu-22.04
+
+roles:
+  - base
+  - lamp
+  - role: log-noise
+    log_noise_days: 14
+    log_noise_web: true
+  - role: incident-artifacts
+    incident_days_ago: 3
+    incident_compromised_user: svc-backup

@@ -1,0 +1,30 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Image manifest: the foothold machine in the pivoting lab.
+#
+# Build with:  python cli.py build --image lab-jump
+#
+# This is the one machine in that lab reachable from the student's own IP. It
+# is deliberately NOT an attacker desktop: it carries only enough tooling to
+# forward a port or open a SOCKS proxy, so the exercise is to tunnel through
+# it rather than to work from it. The full toolset lives on the attacker
+# machine, which sits in the private subnet.
+#
+# No desktop role, so this image is much faster to build than the attacker
+# images and adds no VNC surface to a public-subnet machine.
+
+description: >
+  Pivot foothold: Ubuntu 22.04 with SSH forwarding, minimal tunnelling tools,
+  and a weak service account, used as the entry point to the pivoting lab.
+
+base_os: ubuntu-22.04
+
+roles:
+  - base
+  - pivot-foothold
+  # The way in. A student guesses this account rather than being handed it,
+  # so the first step of the exercise is credential discovery.
+  - role: vulnerable-ssh
+    vulnerable_ssh_user: svc-deploy
+    vulnerable_ssh_password: password123

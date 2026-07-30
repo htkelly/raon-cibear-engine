@@ -1,0 +1,89 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Creates a deliberately weak SSH account, so a lab can pose credential
+# guessing or lateral movement as an exercise.
+#
+# ---------------------------------------------------------------------------
+# SCOPE: private subnet only.
+#
+# A machine built with this role must never be given `subnet: public` in a lab
+# definition. Public-subnet machines are reachable from the student's own IP
+# over the internet, and a guessable SSH account is exactly the thing that
+# gets found and used by someone other than the student. Machines in the
+# private subnet have no route to or from the internet and are reachable only
+# through the gateway — which is the entire reason this project puts
+# deliberately vulnerable machines there. See the isolation design principle
+# in CLAUDE.md and the private route table in terraform/main.tf.
+# ---------------------------------------------------------------------------
+#
+# Parameterised (see defaults/main.yml): the account name, its password,
+# whether it can sudo, and whether it carries a private key to somewhere else.
+
+---
+- name: Create the weak account
+  ansible.builtin.user:
+    name: "{{ vulnerable_ssh_user }}"
+    shell: /bin/bash
+    create_home: true
+
+# chpasswd rather than the user module's `password:` field, which expects a
+# pre-hashed value and drives Ansible's password_hash filter — that needs
+# passlib or Python's crypt module, and crypt was removed in Python 3.13.
+# Depending on the build host's Python version to set a lab password is a
+# needless way for a build to fail. This mirrors what
+# terraform/machine-userdata.sh.tpl already does at boot.
+- name: Set the weak account's password
+  ansible.builtin.shell: |
+    echo "{{ vulnerable_ssh_user }}:{{ vulnerable_ssh_password }}" | chpasswd
+  changed_when: true
+
+# Both Ubuntu and Debian cloud images ship with password authentication
+# disabled. terraform/machine-userdata.sh.tpl already re-enables it at boot in
+# 00-allow-password.conf; this file is numbered higher so that a machine built
+# with this role keeps password auth even if that boot-time behaviour changes,
+# rather than silently becoming an unsolvable exercise.
+- name: Ensure SSH password authentication is enabled
+  ansible.builtin.copy:
+    content: |
+      # Written by the vulnerable-ssh role — deliberately permissive.
+      PasswordAuthentication yes
+      PermitEmptyPasswords no
+    dest: /etc/ssh/sshd_config.d/10-vulnerable-ssh.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Grant passwordless sudo to the weak account
+  ansible.builtin.copy:
+    content: "{{ vulnerable_ssh_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    dest: "/etc/sudoers.d/90-{{ vulnerable_ssh_user }}"
+    owner: root
+    group: root
+    # 0440 is what sudo requires of files in sudoers.d; anything more
+    # permissive and sudo refuses to read the file at all.
+    mode: "0440"
+    validate: "visudo -cf %s"
+  when: vulnerable_ssh_passwordless_sudo | bool
+
+# The lateral-movement variant: a key to *another* machine, left where a
+# student who lands on this one will find it. Used by the pivoting lab.
+- name: Ensure the weak account has an .ssh directory
+  ansible.builtin.file:
+    path: "/home/{{ vulnerable_ssh_user }}/.ssh"
+    state: directory
+    owner: "{{ vulnerable_ssh_user }}"
+    group: "{{ vulnerable_ssh_user }}"
+    # 0700 — ssh refuses to use a private key whose directory is group- or
+    # world-accessible, so a looser mode here makes the planted key unusable.
+    mode: "0700"
+  when: vulnerable_ssh_plant_key | bool
+
+- name: Plant a private key for lateral movement
+  ansible.builtin.copy:
+    content: "{{ vulnerable_ssh_planted_key }}"
+    dest: "/home/{{ vulnerable_ssh_user }}/.ssh/id_rsa"
+    owner: "{{ vulnerable_ssh_user }}"
+    group: "{{ vulnerable_ssh_user }}"
+    mode: "0600"
+  when: vulnerable_ssh_plant_key | bool and vulnerable_ssh_planted_key | length > 0

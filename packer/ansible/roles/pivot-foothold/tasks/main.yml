@@ -1,0 +1,47 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# Turns a machine into a usable pivot point: the host a student reaches first
+# and must tunnel *through* to reach anything else.
+#
+# This role is what makes a pivoting lab actually require pivoting. Without it
+# a "jump host" is a stock machine with no tooling, no onward route, and
+# nothing to suggest the internal network exists — so the exercise collapses
+# into "connect to the target directly", which the lab's own network topology
+# is supposed to prevent (see the `ingress_from` field in a lab definition).
+#
+# Deliberately spare: openssh-client, netcat, socat and curl are enough to
+# forward a port or open a SOCKS proxy, and nothing more. A jump host carrying
+# the full pentest-tools set would let a student do the whole exercise from
+# here and never learn to tunnel.
+
+---
+- name: Install pivot tooling
+  ansible.builtin.apt:
+    name: "{{ pivot_foothold_packages }}"
+    state: present
+
+# Both are sshd defaults, but a pivot lab depends on them entirely: without
+# AllowTcpForwarding a student cannot set up `ssh -L` or `ssh -D` through this
+# host, and the exercise is unsolvable for a reason nothing on the machine
+# explains. Stated explicitly so a future base image tightening the default
+# cannot break the lab silently.
+- name: Ensure SSH forwarding is permitted
+  ansible.builtin.copy:
+    content: |
+      # Written by the pivot-foothold role. The pivot exercise depends on
+      # these; do not tighten them on a machine used as a jump host.
+      AllowTcpForwarding yes
+      GatewayPorts no
+    dest: /etc/ssh/sshd_config.d/20-pivot-foothold.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Leave handover notes pointing at the internal network
+  ansible.builtin.copy:
+    content: "{{ pivot_foothold_note }}"
+    dest: "{{ pivot_foothold_note_path }}"
+    owner: "{{ pivot_foothold_user }}"
+    group: "{{ pivot_foothold_user }}"
+    mode: "0644"

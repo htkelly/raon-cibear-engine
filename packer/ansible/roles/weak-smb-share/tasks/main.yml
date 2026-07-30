@@ -1,0 +1,73 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+#
+# A Samba share exported with no authentication, so a lab can pose share
+# enumeration and information disclosure as an exercise. Pairs naturally with
+# vulnerable-ssh: the share leaks a credential, the credential opens an SSH
+# session.
+#
+# ---------------------------------------------------------------------------
+# SCOPE: private subnet only. Same reasoning as the vulnerable-ssh role — an
+# unauthenticated SMB share must never be given `subnet: public` in a lab
+# definition. A machine using this role also needs port 445 in its
+# `open_ports`, which restricts it to the VPC even in the private subnet.
+# ---------------------------------------------------------------------------
+
+---
+- name: Install Samba
+  ansible.builtin.apt:
+    name:
+      - samba
+      - samba-common-bin
+    state: present
+
+- name: Create the share directory
+  ansible.builtin.file:
+    path: "{{ weak_smb_share_path }}"
+    state: directory
+    owner: nobody
+    group: nogroup
+    mode: "0777"
+
+- name: Plant files in the share
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ weak_smb_share_path }}/{{ item.name }}"
+    owner: nobody
+    group: nogroup
+    mode: "0666"
+  loop: "{{ weak_smb_files }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# map to guest = bad user is what actually makes an unauthenticated connection
+# land as the guest account rather than being rejected — guest ok on the share
+# alone is not enough.
+- name: Configure the share
+  ansible.builtin.copy:
+    content: |
+      # Written by the weak-smb-share role — deliberately permissive.
+      [global]
+      workgroup = WORKGROUP
+      server string = File Server
+      security = user
+      map to guest = bad user
+      guest account = nobody
+
+      [{{ weak_smb_share_name }}]
+      path = {{ weak_smb_share_path }}
+      browseable = yes
+      read only = no
+      guest ok = {{ 'yes' if weak_smb_guest_ok else 'no' }}
+      force user = nobody
+    dest: /etc/samba/smb.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "testparm -s %s"
+
+- name: Start and enable Samba
+  ansible.builtin.systemd:
+    name: smbd
+    state: started
+    enabled: true

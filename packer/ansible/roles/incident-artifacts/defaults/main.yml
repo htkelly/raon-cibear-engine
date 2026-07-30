@@ -1,0 +1,24 @@
+# PROTOTYPE — built with the assistance of a coding assistant (Claude).
+# This file should not be considered as independent work by the student.
+---
+# When the simulated incident happened, as days before the image build. The
+# artifacts below are timestamped relative to this so they cluster in time the
+# way a real intrusion would, rather than all landing at build time.
+incident_days_ago: 3
+
+# The account the intruder is modelled as having compromised. Should match an
+# account that plausibly exists on the machine — pair with vulnerable-ssh and
+# use the same name for a lab where the student first finds *how* they got in.
+incident_compromised_user: svc-backup
+
+# The attacker's apparent source address. RFC 5737 TEST-NET-2, which is
+# reserved for documentation and can never be a real host a student might
+# accidentally scan.
+incident_attacker_ip: 198.51.100.23
+
+# Where the persistence mechanism lives and what it runs. A cron entry calling
+# a script out of /usr/local/bin is unglamorous and extremely common, which is
+# the point — the exercise should reward looking in ordinary places.
+incident_payload_path: /usr/local/bin/system-update-helper
+incident_cron_path: /etc/cron.d/system-update
+incident_cron_schedule: "*/10 * * * *"
