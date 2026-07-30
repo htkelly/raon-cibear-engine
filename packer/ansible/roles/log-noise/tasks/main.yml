@@ -10,58 +10,95 @@
 # hours and are statistically distinguishable from real activity. Enough noise
 # to make triage a real task, no more.
 #
-# Runs entirely at build time and leaves nothing running.
+# Runs entirely at build time, but writes spool records rather than log files
+# directly — see the base role's render-lab-logs.py. Every record below is an
+# offset in seconds before "now", not an absolute timestamp, so "N days ago"
+# stays true no matter how long the built AMI sits before a student deploys
+# it, rather than freezing at whatever "now" happened to be at build time.
 
 ---
-- name: Generate ordinary authentication activity
+- name: Register the auth.log destination
+  ansible.builtin.copy:
+    dest: /var/lib/lab-log-spool/records/var_log_auth.log.meta
+    content: |
+      /var/log/auth.log
+      root
+      adm
+      0640
+    mode: "0644"
+
+- name: Ensure the auth.log spool directory exists
+  ansible.builtin.file:
+    path: /var/lib/lab-log-spool/records/var_log_auth.log
+    state: directory
+    mode: "0755"
+
+- name: Spool ordinary authentication activity
   ansible.builtin.shell:
     cmd: |
       set -e
-      touch /var/log/auth.log
-      chown root:adm /var/log/auth.log
-      chmod 0640 /var/log/auth.log
-      python3 - <<'PYEOF' >> /var/log/auth.log
-      import base64, random, time
+      python3 - > /var/lib/lab-log-spool/records/var_log_auth.log/log-noise.tsv <<'PYEOF'
+      import base64
+      import random
+
       users = {{ log_noise_users | to_json }}
       ips = {{ log_noise_source_ips | to_json }}
       host = "{{ ansible_hostname }}"
-      now = int(time.time())
+      fmt = "%b %e %H:%M:%S"
 
-      def stamp(t):
-          return time.strftime("%b %e %H:%M:%S", time.localtime(t))
+      def tsv(offset, text):
+          return f"{offset}\t{fmt}\t__TIMESTAMP__ {host} {text}"
 
-      # Sorted on the epoch, not the rendered timestamp — syslog timestamps
-      # carry no year, so sorting text misorders across a month boundary.
-      entries = []
+      lines = []
       for day in range({{ log_noise_days }}, 0, -1):
-          midnight = now - day * 86400
           for _ in range({{ log_noise_logins_per_day }}):
               # Working hours only: activity spread evenly across the clock
-              # reads as automation rather than people.
-              t = midnight + random.randint(8 * 3600, 18 * 3600)
+              # reads as automation rather than people. offset is seconds
+              # before render time, filled in at first boot.
+              t_of_day = random.randint(8 * 3600, 18 * 3600)
+              offset = day * 86400 - t_of_day
               user = random.choice(users)
               ip = random.choice(ips)
               pid = random.randint(1000, 9999)
               port = random.randint(40000, 60000)
               fp = base64.b64encode(random.randbytes(32)).decode().rstrip("=")
-              entries.append((t, f"{stamp(t)} {host} sshd[{pid}]: Accepted publickey for {user} from {ip} port {port} ssh2: RSA SHA256:{fp}"))
-              entries.append((t + 1, f"{stamp(t + 1)} {host} sshd[{pid}]: pam_unix(sshd:session): session opened for user {user}(uid=1000) by (uid=0)"))
-              end = t + random.randint(120, 5400)
-              entries.append((end, f"{stamp(end)} {host} sshd[{pid}]: pam_unix(sshd:session): session closed for user {user}"))
+              accepted = f"sshd[{pid}]: Accepted publickey for {user} from {ip} port {port} ssh2: RSA SHA256:{fp}"
+              opened = f"sshd[{pid}]: pam_unix(sshd:session): session opened for user {user}(uid=1000) by (uid=0)"
+              closed = f"sshd[{pid}]: pam_unix(sshd:session): session closed for user {user}"
+              close_offset = offset - random.randint(120, 5400)
+              lines.append(tsv(offset, accepted))
+              lines.append(tsv(offset - 1, opened))
+              lines.append(tsv(close_offset, closed))
 
-      entries.sort(key=lambda pair: pair[0])
-      print("\n".join(line for _, line in entries))
+      print("\n".join(lines))
       PYEOF
   changed_when: true
 
-- name: Generate ordinary web server activity
+- name: Register the web log destination
+  ansible.builtin.copy:
+    dest: "/var/lib/lab-log-spool/records/{{ log_noise_web_log | regex_replace('^/', '') | regex_replace('/', '_') }}.meta"
+    content: |
+      {{ log_noise_web_log }}
+      root
+      root
+      0644
+    mode: "0644"
+  when: log_noise_web | bool
+
+- name: Ensure the web log spool directory exists
+  ansible.builtin.file:
+    path: "/var/lib/lab-log-spool/records/{{ log_noise_web_log | regex_replace('^/', '') | regex_replace('/', '_') }}"
+    state: directory
+    mode: "0755"
+  when: log_noise_web | bool
+
+- name: Spool ordinary web server activity
   ansible.builtin.shell:
     cmd: |
       set -e
-      mkdir -p "$(dirname {{ log_noise_web_log }})"
-      touch {{ log_noise_web_log }}
-      python3 - <<'PYEOF' >> {{ log_noise_web_log }}
-      import random, time
+      python3 - > "/var/lib/lab-log-spool/records/{{ log_noise_web_log | regex_replace('^/', '') | regex_replace('/', '_') }}/log-noise.tsv" <<'PYEOF'
+      import random
+
       ips = {{ log_noise_source_ips | to_json }}
       paths = ["/", "/index.php", "/about.php", "/login.php", "/css/site.css",
                "/js/app.js", "/images/logo.png", "/favicon.ico"]
@@ -69,21 +106,21 @@
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
           "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
       ]
-      now = int(time.time())
-      entries = []
+      fmt = "%d/%b/%Y:%H:%M:%S +0000"
+
+      lines = []
       for day in range({{ log_noise_days }}, 0, -1):
-          midnight = now - day * 86400
           for _ in range({{ log_noise_web_hits_per_day }}):
-              t = midnight + random.randint(7 * 3600, 20 * 3600)
-              ts = time.strftime("%d/%b/%Y:%H:%M:%S +0000", time.gmtime(t))
+              t_of_day = random.randint(7 * 3600, 20 * 3600)
+              offset = day * 86400 - t_of_day
               path = random.choice(paths)
               # Weighted so most requests succeed, as a real access log does.
               status = random.choices([200, 304, 404], weights=[8, 2, 1])[0]
               size = random.randint(180, 9000)
-              entries.append((t, f'{random.choice(ips)} - - [{ts}] "GET {path} HTTP/1.1" {status} {size} "-" "{random.choice(agents)}"'))
+              line = f'{random.choice(ips)} - - [__TIMESTAMP__] "GET {path} HTTP/1.1" {status} {size} "-" "{random.choice(agents)}"'
+              lines.append(f"{offset}\t{fmt}\t{line}")
 
-      entries.sort(key=lambda pair: pair[0])
-      print("\n".join(line for _, line in entries))
+      print("\n".join(lines))
       PYEOF
   changed_when: true
   when: log_noise_web | bool

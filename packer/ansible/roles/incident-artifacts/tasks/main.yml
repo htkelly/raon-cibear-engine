@@ -17,10 +17,16 @@
 ---
 - name: Compute the incident timestamp
   ansible.builtin.set_fact:
-    # One reference point for every artifact below, so the logs, file mtimes
-    # and staged archive all agree on when this happened.
+    # Used for the planted file mtimes and staged archive below — those are
+    # real filesystem timestamps stamped at build time, so (unlike the auth.log
+    # entries below) they do still read relative to whenever the image was
+    # built rather than when the student deploys it.
     incident_time: "{{ '%Y-%m-%d %H:%M:%S' | strftime((ansible_date_time.epoch | int) - (incident_days_ago | int * 86400)) }}"
     incident_epoch: "{{ (ansible_date_time.epoch | int) - (incident_days_ago | int * 86400) }}"
+    # For the auth.log spool records below: an offset in seconds before render
+    # time (first boot), not an absolute epoch, so "N days ago" stays true no
+    # matter how long the built AMI sits before a student deploys it.
+    incident_offset_base: "{{ (incident_days_ago | int) * 86400 }}"
 
 - name: Ensure the compromised account exists
   ansible.builtin.user:
@@ -69,24 +75,58 @@
     touch -d "{{ incident_time }}" /tmp/.cache-staging /tmp/.cache-staging/*
   changed_when: true
 
-# A heredoc rather than blockinfile, which would wrap its output in ANSIBLE
-# MANAGED BLOCK markers and give the exercise away on the first grep. Not
-# idempotent, but this runs once during an image build.
-- name: Write the authentication trail
+# Spooled rather than appended directly — see the base role's
+# render-lab-logs.py. This and log-noise both target auth.log; the renderer
+# merges both roles' records by actual event time rather than by which role's
+# task happened to run last, so the incident lands interleaved with the
+# surrounding noise instead of stuck at the physical end of the file.
+- name: Register the auth.log destination
+  ansible.builtin.copy:
+    dest: /var/lib/lab-log-spool/records/var_log_auth.log.meta
+    content: |
+      /var/log/auth.log
+      root
+      adm
+      0640
+    mode: "0644"
+
+- name: Ensure the auth.log spool directory exists
+  ansible.builtin.file:
+    path: /var/lib/lab-log-spool/records/var_log_auth.log
+    state: directory
+    mode: "0755"
+
+- name: Spool the authentication trail
   ansible.builtin.shell:
     cmd: |
-      touch /var/log/auth.log
-      chown root:adm /var/log/auth.log
-      chmod 0640 /var/log/auth.log
-      cat >> /var/log/auth.log <<'AUTHEOF'
-      {{ '%b %e %H:%M:%S' | strftime(incident_epoch | int) }} {{ ansible_hostname }} sshd[2141]: Failed password for {{ incident_compromised_user }} from {{ incident_attacker_ip }} port 51222 ssh2
-      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 4) }} {{ ansible_hostname }} sshd[2143]: Failed password for {{ incident_compromised_user }} from {{ incident_attacker_ip }} port 51226 ssh2
-      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 9) }} {{ ansible_hostname }} sshd[2147]: Failed password for {{ incident_compromised_user }} from {{ incident_attacker_ip }} port 51231 ssh2
-      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 17) }} {{ ansible_hostname }} sshd[2152]: Accepted password for {{ incident_compromised_user }} from {{ incident_attacker_ip }} port 51240 ssh2
-      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 18) }} {{ ansible_hostname }} sshd[2152]: pam_unix(sshd:session): session opened for user {{ incident_compromised_user }}(uid=1001) by (uid=0)
-      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 96) }} {{ ansible_hostname }} sudo:  {{ incident_compromised_user }} : TTY=pts/1 ; PWD=/home/{{ incident_compromised_user }} ; USER=root ; COMMAND=/bin/sh -c cp /tmp/.cache-staging/system-update-helper /usr/local/bin/
-      {{ '%b %e %H:%M:%S' | strftime((incident_epoch | int) + 640) }} {{ ansible_hostname }} sshd[2152]: pam_unix(sshd:session): session closed for user {{ incident_compromised_user }}
-      AUTHEOF
+      set -e
+      python3 - > /var/lib/lab-log-spool/records/var_log_auth.log/incident-artifacts.tsv <<'PYEOF'
+      host = "{{ ansible_hostname }}"
+      user = "{{ incident_compromised_user }}"
+      attacker_ip = "{{ incident_attacker_ip }}"
+      base = {{ incident_offset_base }}
+      fmt = "%b %e %H:%M:%S"
+
+      # (seconds after the incident started, log line) — mirrors the original
+      # epoch + N spacing, just measured from the incident's start instead of
+      # from build time.
+      sudo_command = (
+          f"sudo:  {user} : TTY=pts/1 ; PWD=/home/{user} ; USER=root ; "
+          "COMMAND=/bin/sh -c cp /tmp/.cache-staging/system-update-helper /usr/local/bin/"
+      )
+      events = [
+          (0, f"__TIMESTAMP__ {host} sshd[2141]: Failed password for {user} from {attacker_ip} port 51222 ssh2"),
+          (4, f"__TIMESTAMP__ {host} sshd[2143]: Failed password for {user} from {attacker_ip} port 51226 ssh2"),
+          (9, f"__TIMESTAMP__ {host} sshd[2147]: Failed password for {user} from {attacker_ip} port 51231 ssh2"),
+          (17, f"__TIMESTAMP__ {host} sshd[2152]: Accepted password for {user} from {attacker_ip} port 51240 ssh2"),
+          (18, f"__TIMESTAMP__ {host} sshd[2152]: pam_unix(sshd:session): session opened for user {user}(uid=1001) by (uid=0)"),
+          (96, f"__TIMESTAMP__ {host} {sudo_command}"),
+          (640, f"__TIMESTAMP__ {host} sshd[2152]: pam_unix(sshd:session): session closed for user {user}"),
+      ]
+
+      lines = [f"{base - delta}\t{fmt}\t{line}" for delta, line in events]
+      print("\n".join(lines))
+      PYEOF
   changed_when: true
 
 # Cleared history is itself the evidence — an empty .bash_history on an account

@@ -1,9 +1,11 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 ---
-# When the incident happened, in days before the image build. Every artifact is
-# timestamped relative to this, so they cluster the way a real intrusion would
-# rather than all landing at build time.
+# When the incident happened. The auth.log entries are timestamped relative to
+# this many days before the machine's first boot (see render-lab-logs.py in the
+# base role); the planted file mtimes and staged archive are relative to this
+# many days before the image build instead, so they cluster the way a real
+# intrusion would rather than all landing at build time.
 incident_days_ago: 3
 
 # The account the intruder is modelled as having compromised. Use the same name

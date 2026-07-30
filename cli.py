@@ -382,18 +382,20 @@ def validate_key_pair(key_name, region):
         raise
 
 
-def ensure_state_bucket():
+def ensure_state_bucket(region_override=None):
     """Create the S3 bucket for Terraform remote state if it doesn't exist.
 
     The bucket name is derived from the AWS account ID so it is globally unique
     and consistent across invocations without configuration. Versioning is
     enabled so Terraform state can be recovered if accidentally corrupted.
+    `region_override` takes precedence over the environment/config default —
+    this is how --region reaches every command that touches state.
     Returns (bucket_name, region).
     """
     sts = boto3.client("sts")
     account_id = sts.get_caller_identity()["Account"]
-    region = boto3.session.Session().region_name or "us-east-1"
-    bucket = f"lab-deploy-tfstate-{account_id}"
+    region = region_override or boto3.session.Session().region_name or "us-east-1"
+    bucket = f"raon-cibear-tfstate-{account_id}"
 
     s3 = boto3.client("s3", region_name=region)
     try:
@@ -415,6 +417,44 @@ def ensure_state_bucket():
             Bucket=bucket,
             VersioningConfiguration={"Status": "Enabled"},
         )
+        # Both are AWS defaults already (SSE-S3 since 2023-01-05, Block Public
+        # Access since 2023-04), but set them explicitly so intent is auditable
+        # rather than incidental.
+        s3.put_bucket_encryption(
+            Bucket=bucket,
+            ServerSideEncryptionConfiguration={
+                "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]
+            },
+        )
+        s3.put_public_access_block(
+            Bucket=bucket,
+            PublicAccessBlockConfiguration={
+                "BlockPublicAcls": True,
+                "IgnorePublicAcls": True,
+                "BlockPublicPolicy": True,
+                "RestrictPublicBuckets": True,
+            },
+        )
+        try:
+            s3.put_bucket_policy(
+                Bucket=bucket,
+                Policy=json.dumps({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Sid": "DenyInsecureTransport",
+                        "Effect": "Deny",
+                        "Principal": "*",
+                        "Action": "s3:*",
+                        "Resource": [f"arn:aws:s3:::{bucket}", f"arn:aws:s3:::{bucket}/*"],
+                        "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                    }],
+                }),
+            )
+        except ClientError as e:
+            # Learner Lab's LabRole sometimes denies s3:PutBucketPolicy. State
+            # still works without it — this only tightens transport security —
+            # so warn and continue rather than fail the deploy.
+            print(f"Warning: could not set TLS-only bucket policy on {bucket}: {e}", file=sys.stderr)
 
     return bucket, region
 
@@ -701,6 +741,32 @@ def resolve_stock_ami(base_os, catalog, region):
     return images[-1]["ImageId"] if images else None
 
 
+def validate_region_matches_registry(lab, registry, region):
+    """Hard-fail if the requested region doesn't match where lab images were built.
+
+    Lab images (`image:` references) resolve to a literal, region-specific AMI
+    ID recorded in image-registry.yaml. This tool does not build or resolve
+    images across regions, so a mismatch here would otherwise surface only as
+    an opaque InvalidAMIID.NotFound from `terraform apply` — this check exists
+    to fail loudly, before Terraform runs, with an explanation.
+    """
+    registry_region = registry.get("region")
+    if not registry_region or registry_region == region:
+        return
+    uses_lab_images = lab["gateway"].get("image") or any(m.get("image") for m in lab["machines"])
+    if not uses_lab_images:
+        return
+    print(
+        f"Error: requested region '{region}' does not match the region lab images "
+        f"were built in ('{registry_region}', per image-registry.yaml). Lab images "
+        f"are region-specific and this tool does not build or resolve them across "
+        f"regions — deploy in '{registry_region}', or rebuild the images for "
+        f"'{region}' with 'python cli.py build'.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
 def resolve_lab_amis(lab, region, strict=True):
     """Resolve every machine's AMI ID from its image reference.
 
@@ -861,6 +927,12 @@ def preflight_image_access(amis, registry, region):
 
 
 LAB_NAME_PLACEHOLDER = "__LAB_NAME__"
+ENGINE_REF_PLACEHOLDER = "__ENGINE_REF__"
+# The engine tag a newly scaffolded lab repo pins its reusable-workflow `uses:`
+# references to (see lab-template/.github/workflows/*.yml and ADR 0021). Bump
+# this — and cut the matching `git tag` on the engine repo — as part of every
+# release; existing Lab Repos are frozen snapshots and do not follow it.
+ENGINE_REF = "v0.1.0"
 
 
 def validate_lab_name(name):
@@ -921,7 +993,7 @@ def cmd_new_lab(args):
         sys.exit(1)
 
     def substitute(text):
-        return text.replace(LAB_NAME_PLACEHOLDER, args.name)
+        return text.replace(LAB_NAME_PLACEHOLDER, args.name).replace(ENGINE_REF_PLACEHOLDER, ENGINE_REF)
 
     # Copy the template tree, substituting the lab name into every file.
     written = []
@@ -1266,6 +1338,44 @@ def cmd_share_image(args):
         sys.exit(1)
 
 
+GATEWAY_READY_MARKER = "LAB_GATEWAY_READY"
+
+
+def wait_for_gateway_ready(instance_id, region, timeout=600, poll_interval=20):
+    """Poll ec2:get_console_output for gateway-userdata.sh.tpl's readiness marker.
+
+    Neither the GitHub Actions runner (not in gateway_allowed_cidrs) nor the
+    deployer (an HTTPS page — http://gateway-ip:8080 is blocked as mixed
+    content) can reach the gateway directly to check first-boot progress, so
+    the console output API is the only signal available without a network
+    path, and it needs no IAM changes beyond what deploy already has.
+
+    Console output on Nitro instances refreshes roughly every 5 minutes, so
+    this confirms readiness with a delay — it is not a live watch, and timing
+    out before `timeout` elapses does not prove setup failed.
+    """
+    ec2 = boto3.client("ec2", region_name=region)
+    print("Waiting for the gateway to finish first-boot setup...")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            output = ec2.get_console_output(InstanceId=instance_id).get("Output", "") or ""
+        except ClientError:
+            output = ""
+        if GATEWAY_READY_MARKER in output:
+            print("Gateway is ready.")
+            return True
+        time.sleep(poll_interval)
+    print(
+        f"Warning: did not see the gateway's '{GATEWAY_READY_MARKER}' marker in its "
+        f"console output within {timeout}s. Console output on Nitro instances "
+        f"refreshes roughly every 5 minutes, so this is inconclusive rather than a "
+        f"failure — check 'cli.py status' and the Guacamole URL shortly.",
+        file=sys.stderr,
+    )
+    return False
+
+
 def cmd_deploy(args):
     """Deploy a lab environment from a YAML definition.
 
@@ -1289,15 +1399,29 @@ def cmd_deploy(args):
 
     print("Generating WireGuard keys...")
     wg_server_private, wg_server_public = generate_wireguard_keypair()
-    wg_client_private, wg_client_public = generate_wireguard_keypair()
+    # The deployer generates the client keypair in the browser and hands over
+    # only the public half, so the client private key never reaches this
+    # process — never mind the runner's logs or Terraform state. Falling back
+    # to generating both locally keeps `cli.py deploy` usable standalone, with
+    # no deployer involved.
+    wg_client_public_env = os.environ.get("WG_CLIENT_PUBLIC_KEY")
+    if wg_client_public_env:
+        wg_client_private, wg_client_public = None, wg_client_public_env
+    else:
+        wg_client_private, wg_client_public = generate_wireguard_keypair()
 
-    print("Generating Lab Password...")
-    lab_password = generate_lab_password()
+    # Likewise, the deployer generates the Lab Password client-side and writes
+    # it as a masked repo secret before dispatching, so it never appears in
+    # this process's own stdout/stderr for the runner to log unmasked.
+    lab_password_env = os.environ.get("LAB_PASSWORD")
+    print("Using supplied Lab Password..." if lab_password_env else "Generating Lab Password...")
+    lab_password = lab_password_env or generate_lab_password()
     deployment_id = generate_deployment_id()
     print(f"Deployment ID: {deployment_id}")
 
     print("Initialising Terraform...")
-    bucket, region = ensure_state_bucket()
+    bucket, region = ensure_state_bucket(args.region)
+    validate_region_matches_registry(lab, load_registry(), region)
     if lab.get("ssh_key_name"):
         validate_key_pair(lab["ssh_key_name"], region)
     terraform_init(bucket, region, lab["name"])
@@ -1307,19 +1431,26 @@ def cmd_deploy(args):
     usernames = resolve_lab_usernames(lab)
     preflight_image_access(amis, registry, region)
 
-    write_tfvars(lab, amis, usernames, lab_password, deployment_id, allowed_cidrs, wg_server_private, wg_server_public, wg_client_private, wg_client_public)
+    write_tfvars(lab, amis, usernames, lab_password, deployment_id, allowed_cidrs, wg_server_private, wg_server_public, wg_client_private or "", wg_client_public)
 
     print("Applying Terraform configuration (this may take a few minutes)...\n")
     run(["terraform", "apply", "-auto-approve"], capture_stderr=True)
 
     set_current_lab(args.lab)
 
+    outputs = terraform_outputs()
+    gateway_instance_id = (outputs or {}).get("gateway_instance_id", {}).get("value")
+    if gateway_instance_id:
+        wait_for_gateway_ready(gateway_instance_id, region)
+
     print("\nDeployment complete.")
     _print_outputs(
+        outputs=outputs,
         wg_client_private=wg_client_private,
         wg_server_public=wg_server_public,
         lab_password=lab_password,
         deployment_id=deployment_id,
+        lab=lab,
     )
 
 
@@ -1359,7 +1490,7 @@ def cmd_status(_args):
         print("No lab is currently deployed.")
         return
 
-    _print_outputs(outputs)
+    _print_outputs(outputs, lab=load_lab(lab_name))
 
 
 def cmd_destroy(args):
@@ -1381,7 +1512,7 @@ def cmd_destroy(args):
     # the secrets and AMI IDs below are placeholders. The machine list, which
     # does have to match state, comes from the lab YAML.
     lab = load_lab(lab_name)
-    bucket, region = ensure_state_bucket()
+    bucket, region = ensure_state_bucket(args.region)
     amis, _ = resolve_lab_amis(lab, region, strict=False)
     usernames = resolve_lab_usernames(lab, strict=False)
     write_tfvars(
@@ -1460,7 +1591,7 @@ def cmd_capture(args):
 
     grading_account = lab["grading_account_id"]
 
-    bucket, region = ensure_state_bucket()
+    bucket, region = ensure_state_bucket(args.region)
     terraform_init(bucket, region, lab_name)
     outputs = terraform_outputs()
     if outputs is None:
@@ -1856,12 +1987,15 @@ def print_grading_table(results, checks):
         print(f"  {errored} could not be graded — see the errors above.", file=sys.stderr)
 
 
-def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, lab_password=None, deployment_id=None):
+def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, lab_password=None, deployment_id=None, lab=None):
     """Format and print deployment outputs: gateway IP, Guacamole URL, machine list,
     and WireGuard client config.
 
     Can be called with raw Terraform output JSON (from status) or with the keys
-    generated during deploy (to avoid a second terraform output call).
+    generated during deploy (to avoid a second terraform output call). `lab`,
+    the parsed lab definition, is optional — when given, each machine in the
+    summary is annotated with whether it is capturable, so the deployer can
+    hide the Capture button without needing lab-specific knowledge of its own.
     """
     if outputs is None:
         result = subprocess.run(
@@ -1883,12 +2017,19 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
     skipped = outputs.get("skipped_machines", {}).get("value", [])
     key_name = outputs.get("ssh_key_name", {}).get("value")
 
+    if lab is not None:
+        capturable_names = {m["name"] for m in capturable_machines(lab)}
+        machines = {name: {**m, "capturable": name in capturable_names} for name, m in machines.items()}
+
     # Passed in directly on a fresh deploy; on status, read back from the
     # Terraform output, which `-json` includes even for sensitive values.
     if lab_password is None:
         lab_password = outputs.get("lab_password", {}).get("value", "n/a")
     if deployment_id is None:
         deployment_id = outputs.get("deployment_id", {}).get("value") or "unknown"
+    if wg_server_public is None:
+        wg_server_public = outputs.get("wireguard_server_public_key", {}).get("value")
+    vpc_cidr = outputs.get("vpc_cidr", {}).get("value")
 
     print(f"  Gateway:       {gateway_ip}")
     print(f"  Deployment ID: {deployment_id}")
@@ -1898,7 +2039,8 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
     print()
 
     for name, m in sorted(machines.items()):
-        print(f"  {name}  [{m.get('subnet', 'private')} subnet]")
+        tag = "  [capturable]" if m.get("capturable") else ""
+        print(f"  {name}  [{m.get('subnet', 'private')} subnet]{tag}")
         print(f"    Instance ID: {m['instance_id']}")
         print(f"    Private IP:  {m['private_ip']}")
         if m.get("public_ip"):
@@ -1913,28 +2055,30 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
     if skipped:
         print()
 
+    # Terraform's own output already holds this correctly for a local-CLI
+    # fallback deploy (cli.py generated and passed a real client private key);
+    # for a deployer-triggered deploy it holds an empty PrivateKey placeholder,
+    # since the deployer never sends that key here at all — the browser
+    # assembles the equivalent config itself from the deploy summary
+    # (gateway_ip, wireguard_server_public_key, vpc_cidr) plus the private key
+    # it already holds. The block below only re-derives it when this process
+    # happens to hold the key fresh in memory (a deploy just now), so status
+    # doesn't have to re-run `terraform output` for a value it already has.
     wg_config = outputs.get("wireguard_client_config", {}).get("value")
 
-    if wg_client_private and wg_server_public and gateway_ip != "n/a":
-        vpc_cidr = None
-        try:
-            with open(TFVARS_FILE) as f:
-                vpc_cidr = json.load(f)["lab"]["network"]["vpc_cidr"]
-        except Exception:
-            pass
-        if vpc_cidr:
-            wg_config = "\n".join([
-                "[Interface]",
-                f"PrivateKey = {wg_client_private}",
-                "Address = 10.10.0.2/24",
-                "",
-                "[Peer]",
-                f"PublicKey = {wg_server_public}",
-                f"Endpoint = {gateway_ip}:51820",
-                f"AllowedIPs = {vpc_cidr}",
-                "PersistentKeepalive = 25",
-                "",
-            ])
+    if wg_client_private and wg_server_public and vpc_cidr and gateway_ip != "n/a":
+        wg_config = "\n".join([
+            "[Interface]",
+            f"PrivateKey = {wg_client_private}",
+            "Address = 10.10.0.2/24",
+            "",
+            "[Peer]",
+            f"PublicKey = {wg_server_public}",
+            f"Endpoint = {gateway_ip}:51820",
+            f"AllowedIPs = {vpc_cidr}",
+            "PersistentKeepalive = 25",
+            "",
+        ])
 
     conf_name = None
     if wg_config:
@@ -1953,17 +2097,28 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
 
     # Machine-readable copy of the output above, for callers that cannot read
     # stdout — the deployer app, or a CI artifact upload step.
+    #
+    # Deliberately excludes lab_password: unlike the console print above (which
+    # GitHub Actions masks automatically, since the value is sourced from a
+    # registered secret), this JSON file is an uploaded artifact and is not
+    # scanned for secret redaction, so it would leak the password in plaintext
+    # regardless of masking. The deployer already knows the password — it
+    # generated it — so it never needed this field.
     summary = {
         "deployment_id": deployment_id,
         "lab_name": get_current_lab(),
         "gateway_ip": gateway_ip,
         "guacamole_url": guacamole_url,
-        "lab_password": lab_password,
         "ssh_key_name": key_name,
         "machines": machines,
         "skipped_machines": skipped,
         # Varies per deployment, so consumers must read it rather than assume it.
         "wireguard_config_file": conf_name,
+        # For the deployer to assemble a WireGuard client config in the
+        # browser from its own private key, without the private key ever
+        # having reached this process.
+        "wireguard_server_public_key": wg_server_public,
+        "vpc_cidr": vpc_cidr,
     }
     with open(SUMMARY_FILE, "w") as f:
         json.dump(summary, f, indent=2)
@@ -2169,6 +2324,15 @@ def main():
             "and Guacamole port 8080/tcp). Defaults to the current machine's public IP."
         ),
     )
+    deploy_parser.add_argument(
+        "--region",
+        metavar="REGION",
+        help=(
+            "AWS region to deploy into. Defaults to the environment/config default "
+            "(e.g. AWS_DEFAULT_REGION). Must match the region lab images were built "
+            "in — see image-registry.yaml."
+        ),
+    )
     deploy_parser.set_defaults(func=cmd_deploy)
 
     status_parser = subparsers.add_parser(
@@ -2218,6 +2382,11 @@ def main():
             "non-disruptive, but the filesystem may be captured mid-write — AWS cannot "
             "guarantee consistency without the reboot."
         ),
+    )
+    capture_parser.add_argument(
+        "--region",
+        metavar="REGION",
+        help="AWS region the lab was deployed into. Defaults to the environment/config default.",
     )
     capture_parser.set_defaults(func=cmd_capture)
 
@@ -2308,6 +2477,11 @@ def main():
             "Required in CI contexts where .current-lab won't exist (a fresh checkout "
             "has no memory of a prior deploy run)."
         ),
+    )
+    destroy_parser.add_argument(
+        "--region",
+        metavar="REGION",
+        help="AWS region the lab was deployed into. Defaults to the environment/config default.",
     )
     destroy_parser.set_defaults(func=cmd_destroy)
 

@@ -10,7 +10,7 @@ on:
 
 jobs:
   capture:
-    uses: htkelly/raon-cibear-engine/.github/workflows/capture.yml@main
+    uses: htkelly/raon-cibear-engine/.github/workflows/capture.yml@__ENGINE_REF__
     with:
       lab: __LAB_NAME__
     secrets: inherit

@@ -21,7 +21,7 @@
     state: directory
     owner: "{{ flag_owner }}"
     group: "{{ flag_group }}"
-    mode: "0755"
+    mode: "{{ flag_dir_mode }}"
 
 - name: Write the flag
   ansible.builtin.copy:

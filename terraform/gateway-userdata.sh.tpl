@@ -4,7 +4,8 @@
 #
 # Runs on first boot of the gateway via cloud-init, setting up the two ways
 # into the lab: WireGuard, for a VPN tunnel to the private subnet, and Apache
-# Guacamole, for browser-based access needing no local client.
+# Guacamole behind a self-signed-TLS Caddy proxy, for browser-based access
+# needing no local client.
 #
 # Editing note: this is a Terraform templatefile() template. Dollar-brace
 # expressions are substituted before the script reaches the instance, and the
@@ -15,11 +16,29 @@ set -e
 exec > /var/log/lab-gateway-init.log 2>&1
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -y
+
+# Ubuntu's unattended-upgrades unit can be mid-run and holding the dpkg lock
+# when this script starts. Rather than fail on that race, wait for it
+# (DPkg::Lock::Timeout, apt >= 2.1.11 — Ubuntu 22.04 ships 2.4.x), and retry
+# the whole command a few times on top in case apt's own mirror/network calls
+# are what's flaky.
+apt_get_retry() {
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    if apt-get -o DPkg::Lock::Timeout=600 "$@"; then
+      return 0
+    fi
+    echo "apt-get $* failed (attempt $attempt/5), retrying in 10s..."
+    sleep 10
+  done
+  return 1
+}
+
+apt_get_retry update -y
 
 # ---- WireGuard ------------------------------------------------
 
-apt-get install -y wireguard iptables
+apt_get_retry install -y wireguard iptables
 
 # Lets the gateway route packets between the WireGuard tunnel and the lab
 # machines.
@@ -52,10 +71,11 @@ systemctl enable --now wg-quick@wg0
 
 # ---- Guacamole via Docker -------------------------------------
 #
-# Two containers: guacd, which speaks SSH/VNC/RDP to the lab machines, and
-# guacamole, the web UI. A dedicated Docker network lets the web app reach
-# guacd by hostname without exposing port 4822.
-apt-get install -y docker.io
+# Three containers: guacd, which speaks SSH/VNC/RDP to the lab machines,
+# guacamole, the web UI, and caddy, which TLS-terminates in front of it (see
+# below). A dedicated Docker network lets them reach each other by hostname
+# without exposing guacd's port 4822 or guacamole's plain-HTTP port.
+apt_get_retry install -y docker.io
 systemctl enable --now docker
 
 mkdir -p /etc/guacamole/extensions /etc/guacamole/lib
@@ -119,11 +139,40 @@ docker run -d --name guacd \
 # Give guacd time to start before the web app connects to it.
 sleep 5
 
+# Not published to the host — Caddy is the only thing that talks to it
+# directly, over guac-net by container hostname.
 docker run -d --name guacamole \
   --restart always \
   --network guac-net \
   -e GUACD_HOSTNAME=guacd \
   -v /etc/guacamole:/etc/guacamole \
   -e GUACAMOLE_HOME=/etc/guacamole \
-  -p 8080:8080 \
   guacamole/guacamole:1.5.4
+
+# ---- TLS termination via Caddy ---------------------------------
+#
+# Real ACME (Let's Encrypt) needs an inbound connection from an unpublished
+# Let's Encrypt IP for HTTP-01/TLS-ALPN-01 validation, which the gateway
+# security group can never allow — it admits only gateway_allowed_cidrs (the
+# student's own IP). `tls internal` uses Caddy's own offline CA instead: no
+# validation handshake, so it works behind the allowlist, at the cost of a
+# browser certificate warning students must click through. See docs/adr/0022.
+mkdir -p /etc/caddy
+cat > /etc/caddy/Caddyfile << 'CADDYEOF'
+:8080 {
+	tls internal
+	reverse_proxy guacamole:8080
+}
+CADDYEOF
+
+docker run -d --name caddy \
+  --restart always \
+  --network guac-net \
+  -p 8080:8080 \
+  -v /etc/caddy/Caddyfile:/etc/caddy/Caddyfile:ro \
+  -v caddy_data:/data \
+  caddy:2
+
+# Nitro console output refreshes roughly every 5 minutes, so cli.py's poll for
+# this marker confirms boot completed rather than watching it live.
+echo "LAB_GATEWAY_READY"

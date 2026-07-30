@@ -23,7 +23,9 @@ roles:
     vulnerable_ssh_user: svc-backup
     vulnerable_ssh_password: password123
     # The share hands over an unprivileged account and the flag is root-owned,
-    # so reading it requires an escalation, not just a login.
+    # so reading it needs a `sudo` step rather than a plain login — passwordless,
+    # so the escalation is trivial once logged in. Recognising a passwordless
+    # sudo entry as the vector is the point; it isn't meant to be hard to use.
     vulnerable_ssh_passwordless_sudo: true
   - role: flag
     flag_path: /root/flag.txt

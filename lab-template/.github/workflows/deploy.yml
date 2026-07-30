@@ -11,11 +11,26 @@ on:
           203.0.113.5/32 — space-separate multiple).
         required: true
         type: string
+      region:
+        description: "AWS region to deploy into."
+        required: false
+        type: string
+        default: us-east-1
+      wg_client_public_key:
+        description: >
+          Base64 WireGuard client public key (the deployer app supplies this;
+          leave blank if triggering manually — cli.py then generates its own
+          keypair and writes a downloadable .conf artifact instead).
+        required: false
+        type: string
+        default: ""
 
 jobs:
   deploy:
-    uses: htkelly/raon-cibear-engine/.github/workflows/deploy.yml@main
+    uses: htkelly/raon-cibear-engine/.github/workflows/deploy.yml@__ENGINE_REF__
     with:
       lab: __LAB_NAME__
       allowed_cidrs: ${{ inputs.allowed_cidrs }}
+      region: ${{ inputs.region }}
+      wg_client_public_key: ${{ inputs.wg_client_public_key }}
     secrets: inherit

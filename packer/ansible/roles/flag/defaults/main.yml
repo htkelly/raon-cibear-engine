@@ -24,3 +24,10 @@ flag_group: root
 # Owner-only, so the flag is a real access-control check rather than something
 # any local user can cat.
 flag_mode: "0400"
+
+# Mode for flag_path's parent directory. Ansible's `omit` by default: an
+# existing directory (e.g. /root) keeps whatever mode it already has, and a
+# newly-created one gets the default umask. Set this explicitly only when the
+# parent genuinely needs a new mode — e.g. a shared loot directory a student
+# must be able to cd into.
+flag_dir_mode: "{{ omit }}"

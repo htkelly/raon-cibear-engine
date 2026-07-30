@@ -40,3 +40,49 @@
     update_cache: yes
     upgrade: dist
     cache_valid_time: 0
+
+# Shared by any role that wants to plant log history (log-noise,
+# incident-artifacts) without hardcoding timestamps at build time. See
+# files/render-lab-logs.py for why this exists and the record format.
+- name: Ensure the lab log spool directory exists
+  ansible.builtin.file:
+    path: /var/lib/lab-log-spool/records
+    state: directory
+    mode: "0755"
+
+- name: Install the shared lab-log spool renderer
+  ansible.builtin.copy:
+    src: render-lab-logs.py
+    dest: /usr/local/sbin/render-lab-logs
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the lab-log-render systemd unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/lab-log-render.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Render spooled forensic log records (first boot only)
+      ConditionPathExists=!/var/lib/lab-log-spool/.rendered
+      # Must land before the services that would otherwise start appending
+      # real entries to the same log files, or those real early-boot entries
+      # would be lost when this overwrites the file with rendered history.
+      # Harmless to order against a unit that doesn't exist on a given image.
+      Before=rsyslog.service apache2.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/render-lab-logs
+      ExecStartPost=/usr/bin/touch /var/lib/lab-log-spool/.rendered
+
+      [Install]
+      WantedBy=multi-user.target
+
+- name: Enable the lab-log-render service
+  ansible.builtin.systemd:
+    name: lab-log-render.service
+    enabled: true
+    daemon_reload: true

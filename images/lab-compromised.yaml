@@ -5,10 +5,13 @@
 #
 # Build with:  python cli.py build --image lab-compromised
 #
-# Role order matters: log-noise must run before incident-artifacts, so the
-# intrusion is layered into existing history rather than sitting at the end of
-# every log file. The planted payload is inert — see the incident-artifacts
-# role for what is and is not simulated.
+# Role order does not matter for auth.log: both roles spool records rather
+# than write it directly, and the base role's render-lab-logs.py merges every
+# role's records by actual event time at first boot — so the intrusion lands
+# genuinely interleaved with the surrounding noise, not just appended after
+# it. See the base role's files/render-lab-logs.py and the log-noise and
+# incident-artifacts roles for how. The planted payload is inert — see the
+# incident-artifacts role for what is and is not simulated.
 
 description: >
   Compromised host: Ubuntu 22.04 running a web server, carrying two weeks of

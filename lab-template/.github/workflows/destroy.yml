@@ -7,7 +7,7 @@ on:
 
 jobs:
   destroy:
-    uses: htkelly/raon-cibear-engine/.github/workflows/destroy.yml@main
+    uses: htkelly/raon-cibear-engine/.github/workflows/destroy.yml@__ENGINE_REF__
     with:
       lab: __LAB_NAME__
     secrets: inherit

@@ -8,9 +8,18 @@ output "gateway_public_ip" {
   value = aws_instance.gateway.public_ip
 }
 
+output "gateway_instance_id" {
+  # So cli.py can poll ec2:get_console_output for the gateway's first-boot
+  # readiness marker — neither the runner nor the deployer can reach the
+  # gateway directly to check any other way.
+  value = aws_instance.gateway.id
+}
+
 output "guacamole_url" {
-  # Port 8080 is where the Guacamole Docker container is bound on the gateway.
-  value = "http://${aws_instance.gateway.public_ip}:8080/guacamole"
+  # Port 8080 is where Caddy terminates TLS in front of the Guacamole
+  # container (see gateway-userdata.sh.tpl) — self-signed, so browsers warn
+  # once before letting the student through. See docs/adr/0022.
+  value = "https://${aws_instance.gateway.public_ip}:8080/guacamole"
 }
 
 output "lab_password" {
@@ -67,4 +76,16 @@ output "skipped_machines" {
 output "ssh_key_name" {
   # So cli.py can print the correct `ssh -i` hint.
   value = var.lab.ssh_key_name
+}
+
+output "vpc_cidr" {
+  # So a caller holding only the WireGuard client private key (the deployer,
+  # which generates it in the browser and never sends it here) can still
+  # assemble a full client config: this plus wireguard_server_public_key and
+  # gateway_public_ip is everything besides the private key itself.
+  value = var.lab.network.vpc_cidr
+}
+
+output "wireguard_server_public_key" {
+  value = var.lab.wireguard_server_public_key
 }

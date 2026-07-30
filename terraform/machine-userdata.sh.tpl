@@ -11,7 +11,14 @@
 # percent-brace block is a Terraform conditional, not a bash one.
 #
 # Output is logged to /var/log/lab-machine-init.log.
-set -x
+#
+# No `set -x`: this script handles the Lab Password in plaintext (see the
+# chpasswd line below), and `-x` would echo every substituted line, including
+# that one, straight into the log. Do not re-add it. Also deliberately no
+# `set -e` — unlike gateway-userdata.sh.tpl, a transient failure partway
+# through (e.g. `systemctl restart ssh`) must not abort before the VNC block
+# runs, or the machine ends up with no Guacamole route in at all. The two
+# templates diverge on this on purpose.
 exec > /var/log/lab-machine-init.log 2>&1
 
 # Guacamole authenticates to SSH and VNC machines with this password.

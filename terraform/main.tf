@@ -16,7 +16,13 @@ terraform {
 
   # Configured by cli.py at init time, so state persists across sessions
   # without being committed.
-  backend "s3" {}
+  #
+  # use_lockfile: S3-native locking (Terraform >= 1.11, no DynamoDB table
+  # needed) so two concurrent `cli.py deploy` runs against the same lab fail
+  # loudly instead of corrupting state.
+  backend "s3" {
+    use_lockfile = true
+  }
 }
 
 # Region and credentials come from the environment or ~/.aws config.
