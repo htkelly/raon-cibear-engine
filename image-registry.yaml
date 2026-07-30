@@ -25,3 +25,7 @@ images:
     ami_id: ami-078b2e55a0337c807
     base_os: ubuntu-22.04
     built: '2026-07-30T16:36:03+00:00'
+  lab-investigator:
+    ami_id: ami-0eaf2db1eea25e8a1
+    base_os: ubuntu-22.04
+    built: '2026-07-30T23:52:00+00:00'
