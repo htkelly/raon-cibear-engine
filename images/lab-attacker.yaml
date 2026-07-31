@@ -1,20 +1,40 @@
 # PROTOTYPE — built with the assistance of a coding assistant (Claude).
 # This file should not be considered as independent work by the student.
 #
-# Image manifest: the attacker desktop students work from.
+# Image manifest: the attacker desktop students work from, carrying ParrotOS's
+# security toolset. Formerly "lab-attacker-parrot" — it superseded the earlier
+# hand-picked tool list (see the `pentest-tools` role, still in the catalog
+# but no longer used by any manifest) and was renamed to lab-attacker in its
+# place, once the debian-13 fix below made it build cleanly.
+#
+# Debian rather than Ubuntu, because Parrot's APT repository is built against
+# Debian. XFCE rather than Parrot's own MATE desktop, for lower memory
+# overhead on small instances; the security tools are the same either way.
+#
+# base_os is debian-13, not debian-12: Parrot's current "echo" suite (Parrot
+# 7.0) is itself built against Debian 13 (trixie). On a debian-12 base, apt
+# resolves the whole dependency graph forward to trixie's glibc/postgresql/etc
+# mid-install (a de facto partial dist-upgrade), which broke the postgresql
+# postinst script. Pin base_os to whichever Debian release Parrot's repo
+# currently tracks, not whichever is otherwise the engine's default.
 #
 # Build with:  python cli.py build --image lab-attacker
-#
-# The roles list is Ansible's own role syntax: a bare name, or a mapping with
-# `role:` plus parameters.
 
 description: >
-  Attacker desktop: Ubuntu 22.04 with an XFCE desktop delivered over VNC and a
-  web application penetration testing toolset.
+  Attacker desktop: Debian 13 with XFCE over VNC and ParrotOS's
+  web/password/pwn/postexploit toolset (Burp, ZAP, ffuf/gobuster/nikto/wpscan,
+  hydra/john/hashcat, Metasploit, BeEF) from Parrot's official APT repository.
 
-base_os: ubuntu-22.04
+base_os: debian-13
+
+# Scoped to four metapackages rather than parrot-tools-full, but the
+# dependency tree still pulls ~2.9GB of .deb archives and ~9.6GB installed
+# (Chromium, Wine, OpenJDK, Neo4j among the tools' dependencies) — measured
+# from an actual build. 15GB (the original estimate) ran out of space on the
+# very last task (Firefox); 25GB leaves headroom.
+root_volume_size_gb: 25
 
 roles:
   - base
   - xfce-desktop
-  - pentest-tools
+  - parrot-tools

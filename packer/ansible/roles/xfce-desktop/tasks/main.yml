@@ -17,11 +17,18 @@
 # only package on Debian and Ubuntu that ships a password tool
 # (/usr/bin/tigervncpasswd). Without it machine-userdata.sh.tpl cannot write
 # ~/.vnc/passwd at boot, and the VNC server refuses every Guacamole connection.
+#
+# dbus-x11 is not a dependency of xfce4 on Debian/Ubuntu (only the daemon-only
+# "dbus" package is pulled in) but it is the package that ships
+# /usr/bin/dbus-launch. Without it, startxfce4 has no session bus to start,
+# and xfsettingsd fails with "Unable to contact settings server" while every
+# other component logs "Failed to execute child process dbus-launch".
 - name: Install XFCE desktop and TigerVNC
   ansible.builtin.apt:
     name:
       - xfce4
       - xfce4-goodies
+      - dbus-x11
       - tigervnc-standalone-server
       - tigervnc-tools
     state: present

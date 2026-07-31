@@ -33,9 +33,9 @@
 #
 # The full role catalog — what each role does, what it takes, and what order
 # they go in — is in the engine repo's README. Images worth reusing before
-# building anything: lab-attacker and lab-attacker-parrot (offensive desktops),
-# lab-investigator (forensics desktop), lab-web (DVWA target), lab-jump,
-# lab-internal-target, lab-compromised.
+# building anything: lab-attacker (offensive desktop), lab-investigator
+# (forensics desktop), lab-web (DVWA target), lab-jump, lab-internal-target,
+# lab-compromised.
 #
 # A machine needing no customisation takes a `base_os:` directly, with no image
 # and no build.

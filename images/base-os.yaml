@@ -27,6 +27,15 @@ debian-12:
   # Debian registers xvda, unlike Ubuntu's sda1.
   root_device_name: /dev/xvda
 
+debian-13:
+  # 136693071363 is Debian's official AWS account (cloud.debian.org).
+  owner: "136693071363"
+  filter: "debian-13-amd64-*"
+  communicator: ssh
+  username: admin
+  # Debian registers xvda, unlike Ubuntu's sda1.
+  root_device_name: /dev/xvda
+
 # Windows Server 2022, for a single standalone Windows machine. A domain
 # controller is not supported.
 #

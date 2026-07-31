@@ -6,7 +6,17 @@
 # ParrotOS install. The tools behave identically; only incidental OS-level
 # differences remain.
 #
-# Requires a Debian base OS: Parrot's repository is built against Debian.
+# Installs the web/password/pwn/postexploit metapackages rather than
+# parrot-tools-full: covers what a web-app pentest lab actually uses (Burp,
+# ZAP, ffuf/gobuster/nikto/wpscan, hydra/john/hashcat, Metasploit, BeEF) without
+# also pulling in wireless, automotive, forensics, and reversing tooling this
+# lab never touches.
+#
+# Requires a Debian base OS matching whichever Debian release Parrot's "echo"
+# suite currently tracks (Debian 13/trixie as of Parrot 7.0) — see base_os in
+# the image manifest that uses this role. A mismatch doesn't fail cleanly: apt
+# resolves shared dependencies (glibc, postgresql, ...) forward to the newer
+# release mid-install instead of refusing, which breaks in stranger ways.
 
 ---
 - name: Install prerequisites for adding a third-party APT repository
@@ -51,18 +61,42 @@
   ansible.builtin.apt:
     update_cache: yes
 
+# Parrot's repo publishes its own linux-image-cloud-amd64 — same name as
+# Debian's own kernel metapackage, higher version number. Nothing in
+# parrot-tools-full actually depends on a kernel; without this hold, apt
+# upgrades the identically-named package as a side effect of the install
+# below, silently swapping in Parrot's kernel as the new GRUB default and
+# taking Debian's AWS-tuned cloud networking with it.
+#
+# Only linux-image-cloud-amd64 exists on this AMI: it's a Debian cloud image,
+# so the non-cloud linux-image-amd64 metapackage was never installed and
+# dpkg_selections fails ("Failed to find package") if asked to hold it.
+- name: Hold the Debian kernel so installing Parrot's repo can't swap it
+  ansible.builtin.dpkg_selections:
+    name: linux-image-cloud-amd64
+    selection: hold
+
 # --allow-downgrades is required: Parrot rebuilds some Debian packages at a
 # lower version number, and apt refuses to replace Debian's copy without it.
 # Ansible's apt module has no equivalent, hence the raw command.
-- name: Install parrot-tools-full
+- name: Install Parrot web/password/pwn/postexploit tools
   ansible.builtin.command:
-    cmd: apt-get --allow-downgrades install -y parrot-tools-full
+    cmd: apt-get --allow-downgrades install -y parrot-tools-web parrot-tools-password parrot-tools-pwn parrot-tools-postexploit
   environment:
     DEBIAN_FRONTEND: noninteractive
   changed_when: true
 
-# parrot-tools-full ships no browser. firefox-esr is Debian's package name;
-# plain "firefox" is not published there.
+# The metapackages above pull ~2.9GB of .deb archives (Metasploit, Burp,
+# ZAP, hashcat, John, Chromium, Wine, OpenJDK, Neo4j and their dependencies)
+# that apt leaves cached in /var/cache/apt/archives after install. Clearing
+# it keeps the AMI smaller and leaves headroom for the Firefox install below.
+- name: Clear the apt archive cache
+  ansible.builtin.command:
+    cmd: apt-get clean
+  changed_when: true
+
+# None of these metapackages ship a browser. firefox-esr is Debian's package
+# name; plain "firefox" is not published there.
 - name: Install Firefox
   ansible.builtin.apt:
     name: firefox-esr

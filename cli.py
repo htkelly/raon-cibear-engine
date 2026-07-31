@@ -466,11 +466,25 @@ def ensure_state_bucket(region_override=None):
 
 
 def load_lab(lab_name):
-    """Load and parse a lab definition YAML from the labs/ directory."""
+    """Load and parse a lab definition YAML from the labs/ directory.
+
+    CI stages the calling Lab Repo's YAML into LABS_DIR before cli.py runs
+    (see engine/.github/workflows/deploy.yml), so that's checked first. A
+    local hub checkout has no staging step, so fall back to the sibling
+    lab-<name>/labs/<name>.yaml the hub's on-disk layout colocates next to
+    this repo (ADR 0017) — absent in any other checkout, where this is a
+    no-op and the original error still applies.
+    """
     path = os.path.join(LABS_DIR, f"{lab_name}.yaml")
     if not os.path.exists(path):
-        print(f"Error: lab definition not found: {path}", file=sys.stderr)
-        sys.exit(1)
+        sibling_path = os.path.join(
+            os.path.dirname(__file__), "..", f"lab-{lab_name}", "labs", f"{lab_name}.yaml"
+        )
+        if os.path.exists(sibling_path):
+            path = sibling_path
+        else:
+            print(f"Error: lab definition not found: {path}", file=sys.stderr)
+            sys.exit(1)
     with open(path) as f:
         return yaml.safe_load(f)
 
@@ -1078,6 +1092,15 @@ def cmd_build(args):
             known = ", ".join(sorted(catalog)) or "(none)"
             print(f"Error: image '{name}' uses base_os '{base_os}', which is not in the "
                   f"catalog. Known base operating systems: {known}", file=sys.stderr)
+            sys.exit(1)
+        # Passed straight through to AWS as the AMI's Description attribute,
+        # which rejects anything longer than 255 characters — checked here
+        # rather than left to fail after a full build, since the AMI is
+        # created and then torn down again on that error.
+        description = (images[name].get("description") or "").strip()
+        if len(description) > 255:
+            print(f"Error: image '{name}' has a description of {len(description)} "
+                  f"characters; AWS AMI descriptions are capped at 255.", file=sys.stderr)
             sys.exit(1)
 
     region = boto3.session.Session().region_name or "us-east-1"
