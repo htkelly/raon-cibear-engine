@@ -952,7 +952,7 @@ ENGINE_REF_PLACEHOLDER = "__ENGINE_REF__"
 # references to (see lab-template/.github/workflows/*.yml and ADR 0021). Bump
 # this — and cut the matching `git tag` on the engine repo — as part of every
 # release; existing Lab Repos are frozen snapshots and do not follow it.
-ENGINE_REF = "v0.1.0"
+ENGINE_REF = "v0.1.1"
 
 
 def validate_lab_name(name):

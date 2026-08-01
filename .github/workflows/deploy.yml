@@ -49,11 +49,14 @@ on:
         required: true
       LAB_PASSWORD:
         description: >
-          The Lab Password, generated client-side and written as a repo
-          secret by the deployer app before it dispatches this workflow, so
-          GitHub masks it in this job's log. Leave unset when running this
-          workflow manually: cli.py then generates one itself.
-        required: false
+          The Lab Password. The deployer app generates this client-side and
+          writes it as a repo secret before dispatching this workflow, so
+          GitHub masks it in this job's log. Required here too when
+          triggering manually (Actions tab): set it as a repo secret first
+          (e.g. `gh secret set LAB_PASSWORD`) with a password you generate
+          yourself — cli.py's own generator exists only for genuinely local,
+          non-Actions use, where nothing would mask a value it prints.
+        required: true
 
 jobs:
   deploy:
