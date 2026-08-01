@@ -134,9 +134,10 @@ jobs:
       # manual run (no deployer involved, so cli.py generated the keypair
       # itself). Both inputs' descriptions promise it as a downloadable
       # artifact, so it has to be uploaded alongside the summary or that path
-      # has no way to hand the tunnel over at all. (A deployer-driven run also
-      # leaves a .conf here, but with an empty PrivateKey — that browser
-      # assembles its own from the summary and the key it kept.)
+      # has no way to hand the tunnel over at all. (A deployer-driven run
+      # never leaves a .conf here at all — cli.py skips writing it, since it
+      # never held the private key and the deployer assembles its own config
+      # client-side from the summary and the key it kept.)
       - name: Upload deploy summary
         if: always()
         uses: actions/upload-artifact@v4

@@ -1503,6 +1503,7 @@ def cmd_deploy(args):
         lab_password=lab_password,
         deployment_id=deployment_id,
         lab=lab,
+        deployer_driven=bool(wg_client_public_env),
     )
 
 
@@ -2039,7 +2040,7 @@ def print_grading_table(results, checks):
         print(f"  {errored} could not be graded — see the errors above.", file=sys.stderr)
 
 
-def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, lab_password=None, deployment_id=None, lab=None):
+def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, lab_password=None, deployment_id=None, lab=None, deployer_driven=False):
     """Format and print deployment outputs: gateway IP, Guacamole URL, machine list,
     and WireGuard client config.
 
@@ -2048,6 +2049,12 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
     the parsed lab definition, is optional — when given, each machine in the
     summary is annotated with whether it is capturable, so the deployer can
     hide the Capture button without needing lab-specific knowledge of its own.
+
+    `deployer_driven` marks a deploy triggered by the deployer app (see ADR
+    0020): the client private key never reached this process, so any config
+    written here would carry an empty PrivateKey — useless, and on a GitHub
+    Actions run, not worth uploading as an artifact the deployer never reads
+    anyway (it assembles its own config client-side).
     """
     if outputs is None:
         result = subprocess.run(
@@ -2135,14 +2142,18 @@ def _print_outputs(outputs=None, wg_client_private=None, wg_server_public=None, 
     conf_name = None
     if wg_config:
         # Named per deployment, so a redeploy or a second lab cannot overwrite
-        # a tunnel the student has already imported.
+        # a tunnel the student has already imported. Computed even when
+        # deployer_driven skips writing the file below, since the deployer app
+        # still reads this name back from deploy-summary.json to title the
+        # config it assembles client-side.
         conf_name = wireguard_config_filename(deployment_id)
-        conf_path = os.path.join(os.path.dirname(__file__), conf_name)
-        with open(conf_path, "w") as f:
-            f.write(wg_config)
-        print(f"  WireGuard config written to: {conf_name}")
-        print("  Import it into the WireGuard app to connect to the lab network.")
-        print()
+        if not deployer_driven:
+            conf_path = os.path.join(os.path.dirname(__file__), conf_name)
+            with open(conf_path, "w") as f:
+                f.write(wg_config)
+            print(f"  WireGuard config written to: {conf_name}")
+            print("  Import it into the WireGuard app to connect to the lab network.")
+            print()
 
     if key_name and machines:
         print(f"  SSH (via WireGuard): ssh -i {key_name}.pem ubuntu@<private-ip>")
